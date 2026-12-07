@@ -1,6 +1,7 @@
 package source
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,8 +42,8 @@ func TestRenameEnumQualifiedValues(t *testing.T) {
 					"HoukagoTeaTime", // the enum definition under the cursor
 				},
 				"file:///tmp/club.thrift": {
-					"songs.HoukagoTeaTime", // the type reference
-					"HoukagoTeaTime",       // the songs.Song.FUWA_FUWA_TIME qualifier
+					"HoukagoTeaTime", // the name segment of the songs.Song type reference
+					"HoukagoTeaTime", // the songs.Song.FUWA_FUWA_TIME qualifier
 				},
 			},
 		},
@@ -57,8 +58,7 @@ func TestRenameEnumQualifiedValues(t *testing.T) {
 			newName: "Track",
 			want: map[string][]string{
 				"file:///tmp/club.thrift": {
-					"songs.Track", // the type reference only
-					"Track",       // the identifier under the cursor
+					"Track", // the name segment of the type reference under the cursor
 				},
 			},
 		},
@@ -90,6 +90,25 @@ func TestRenameEnumQualifiedValues(t *testing.T) {
 					got = append(got, te.NewText)
 					assert.Greater(t, te.Range.End.Character, te.Range.Start.Character,
 						"edit %q in %s covers a range", te.NewText, file)
+				}
+
+				// A workspace edit must not carry overlapping edits: a
+				// client applies them against one document version.
+				sorted := append([]protocol.TextEdit(nil), edits...)
+				sort.Slice(sorted, func(i, j int) bool {
+					a, b := sorted[i].Range.Start, sorted[j].Range.Start
+					if a.Line != b.Line {
+						return a.Line < b.Line
+					}
+
+					return a.Character < b.Character
+				})
+				for i := 1; i < len(sorted); i++ {
+					prev, cur := sorted[i-1].Range, sorted[i].Range
+					if prev.Start.Line == cur.Start.Line {
+						assert.LessOrEqual(t, prev.End.Character, cur.Start.Character,
+							"edits in %s must not overlap", file)
+					}
 				}
 
 				assert.Equal(t, wantNewTexts, got, "edits for %s", file)

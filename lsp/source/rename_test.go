@@ -184,9 +184,11 @@ const UserKind kind = "1"
 				},
 			},
 			wantRes: &protocol.Range{
+				// Only the name segment of "user.Test" is renamed; the
+				// include qualifier stays.
 				Start: protocol.Position{
 					Line:      2,
-					Character: 2,
+					Character: 7,
 				},
 				End: protocol.Position{
 					Line:      2,
@@ -368,14 +370,14 @@ const UserKind kind = "1"
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      2,
-									Character: 2,
+									Character: 7,
 								},
 								End: protocol.Position{
 									Line:      2,
 									Character: 11,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 					},
 				},
@@ -416,14 +418,14 @@ const UserKind kind = "1"
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      2,
-									Character: 18,
+									Character: 23,
 								},
 								End: protocol.Position{
 									Line:      2,
 									Character: 28,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 					},
 				},
@@ -464,27 +466,27 @@ const UserKind kind = "1"
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      2,
-									Character: 37,
+									Character: 42,
 								},
 								End: protocol.Position{
 									Line:      2,
 									Character: 47,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 						{
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      3,
-									Character: 34,
+									Character: 39,
 								},
 								End: protocol.Position{
 									Line:      3,
 									Character: 44,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 						{
 							// The enum-qualified value reference: only the
@@ -540,14 +542,14 @@ const UserKind kind = "1"
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      2,
-									Character: 64,
+									Character: 69,
 								},
 								End: protocol.Position{
 									Line:      2,
 									Character: 75,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 					},
 				},
@@ -588,40 +590,40 @@ const UserKind kind = "1"
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      3,
-									Character: 7,
+									Character: 12,
 								},
 								End: protocol.Position{
 									Line:      3,
 									Character: 20,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 						{
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      6,
-									Character: 8,
+									Character: 13,
 								},
 								End: protocol.Position{
 									Line:      6,
 									Character: 21,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 						{
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      7,
-									Character: 6,
+									Character: 11,
 								},
 								End: protocol.Position{
 									Line:      7,
 									Character: 19,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 					},
 				},
@@ -662,14 +664,14 @@ const UserKind kind = "1"
 							Range: protocol.Range{
 								Start: protocol.Position{
 									Line:      3,
-									Character: 80,
+									Character: 85,
 								},
 								End: protocol.Position{
 									Line:      3,
 									Character: 96,
 								},
 							},
-							NewText: "user.newtext",
+							NewText: "newtext",
 						},
 					},
 				},

@@ -116,6 +116,19 @@ func (t *target) fieldType() *syntax.FieldType {
 	return nil
 }
 
+// text returns the reference text as written at the target node: the
+// identifier or constant value under the cursor, qualifier included.
+func (t *target) text() string {
+	switch n := t.node.(type) {
+	case *syntax.Identifier:
+		return n.Text
+	case *syntax.ConstValue:
+		return n.Text
+	}
+
+	return ""
+}
+
 // targetIdentifier returns the identifier node for definition, service, and
 // type-name targets.
 func (t *target) identifier() *syntax.Identifier {

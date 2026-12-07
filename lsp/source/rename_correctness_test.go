@@ -107,7 +107,7 @@ func TestRenameEnumValueResolutionMatched(t *testing.T) {
 
 	edits := edit.Changes["file:///tmp/main.thrift"]
 	require.Len(t, edits, 2)
-	assert.Equal(t, "Local.CRIMSON", edits[0].NewText)
+	assert.Equal(t, "CRIMSON", edits[0].NewText, "only the value segment of Local.RED is replaced")
 	assert.Equal(t, "CRIMSON", edits[1].NewText)
 	for _, e := range edits {
 		assert.Greater(t, e.Range.End.Character, e.Range.Start.Character, "every rename edit covers a range")
