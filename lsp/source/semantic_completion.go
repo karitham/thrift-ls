@@ -2,31 +2,36 @@ package source
 
 import (
 	"context"
-	"strings"
 
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
-	"github.com/karitham/thrift-ls/sema"
 	"github.com/karitham/thrift-ls/store"
 	"github.com/karitham/thrift-ls/syntax"
 )
 
-// typeCandidates collects the names of all type definitions (structs,
-// unions, exceptions, enums, typedefs, services) from the file and its
-// transitively included files, plus the base type keywords.
+// typeCandidates collects declared types and base/container keywords.
 func typeCandidates(ctx context.Context, view *store.View, file uri.URI, c Context) []Candidate {
-	// A dotted prefix scopes the completion to the include: suggest the
-	// include's type names, qualified with the include name.
-	if i := strings.LastIndexByte(c.Prefix, '.'); i >= 0 {
-		includeName := c.Prefix[:i]
+	res := typeDefinitionCandidates(ctx, view, file, c)
 
-		incURI := view.Resolver().GetIncludeURI(ctx, file, c.Doc, includeName)
-		if incURI == "" {
-			return nil
-		}
+	for _, kw := range typeKeywords {
+		res = append(res, Candidate{showText: kw.text, insertText: kw.text, format: kw.format})
+	}
 
-		pf, err := view.Parse(ctx, incURI)
+	sortCandidates(res)
+
+	return res
+}
+
+// typeDefinitionCandidates returns only declared types. Structured
+// annotations use it directly so base keywords cannot complete after @.
+// A type is suggested in the spelling that resolves to it from this file:
+// bare for the file itself, qualified for a direct include. Types reachable
+// only through another include are left out: no spelling of theirs is known
+// to resolve here.
+func typeDefinitionCandidates(ctx context.Context, view *store.View, file uri.URI, c Context) []Candidate {
+	if include, ok := completionInclude(ctx, view, c.Doc, file, c.Prefix); ok {
+		pf, err := view.Parse(ctx, include.URI)
 		if err != nil || pf.AST() == nil {
 			return nil
 		}
@@ -36,11 +41,8 @@ func typeCandidates(ctx context.Context, view *store.View, file uri.URI, c Conte
 
 		res := make([]Candidate, 0, len(names))
 		for name := range names {
-			res = append(res, Candidate{
-				showText:   includeName + "." + name,
-				insertText: includeName + "." + name,
-				format:     protocol.InsertTextFormatPlainText,
-			})
+			show := include.Name + "." + name
+			res = append(res, Candidate{showText: show, insertText: show, format: protocol.InsertTextFormatPlainText})
 		}
 
 		sortCandidates(res)
@@ -50,13 +52,10 @@ func typeCandidates(ctx context.Context, view *store.View, file uri.URI, c Conte
 
 	names := make(map[string]struct{})
 	collectTypeNames(c.Doc, names)
-
 	res := setCandidates(names)
 
-	// Types from included files are suggested with their include
-	// qualifier: a bare reference to an imported type does not resolve.
-	for _, inc := range includedFiles(view, file) {
-		pf, err := view.Parse(ctx, inc)
+	for _, inc := range directIncludes(ctx, view, file, c.Doc) {
+		pf, err := view.Parse(ctx, inc.URI)
 		if err != nil || pf.AST() == nil {
 			continue
 		}
@@ -64,28 +63,44 @@ func typeCandidates(ctx context.Context, view *store.View, file uri.URI, c Conte
 		incNames := make(map[string]struct{})
 		collectTypeNames(pf.AST(), incNames)
 
-		qual := sema.IncludeNameOf(inc)
 		for name := range incNames {
-			show := qual + "." + name
-			res = append(res, Candidate{
-				showText:   show,
-				insertText: show,
-				format:     protocol.InsertTextFormatPlainText,
-			})
+			show := inc.Name + "." + name
+			res = append(res, Candidate{showText: show, insertText: show, format: protocol.InsertTextFormatPlainText})
 		}
-	}
-
-	for _, kw := range typeKeywords {
-		res = append(res, Candidate{
-			showText:   kw.text,
-			insertText: kw.text,
-			format:     kw.format,
-		})
 	}
 
 	sortCandidates(res)
 
 	return res
+}
+
+type directInclude struct {
+	Name string
+	URI  uri.URI
+}
+
+func directIncludes(ctx context.Context, view *store.View, file uri.URI, doc *syntax.Document) []directInclude {
+	resolver := view.Resolver()
+	out := make([]directInclude, 0, len(doc.Includes()))
+
+	for _, inc := range doc.Includes() {
+		if path := inc.PathText(); path != "" {
+			out = append(out, directInclude{Name: inc.Name(), URI: resolver.ResolveInclude(ctx, file, path)})
+		}
+	}
+
+	return out
+}
+
+// completionInclude reports the direct include a complete or partial alias
+// prefix selects.
+func completionInclude(ctx context.Context, view *store.View, doc *syntax.Document, file uri.URI, prefix string) (directInclude, bool) {
+	inc, _ := includeForPrefix(doc, prefix)
+	if inc == nil || inc.PathText() == "" {
+		return directInclude{}, false
+	}
+
+	return directInclude{Name: inc.Name(), URI: view.Resolver().ResolveInclude(ctx, file, inc.PathText())}, true
 }
 
 // collectTypeNames adds the type definition names of a document to names:
@@ -135,33 +150,55 @@ var typeKeywords = []struct {
 	{"map<$1, $2>", protocol.InsertTextFormatSnippet},
 }
 
-// valueCandidates collects const names and enum names and values from the
-// file and its transitively included files, both bare and enum-qualified.
-func valueCandidates(ctx context.Context, view *store.View, file uri.URI, doc *syntax.Document) []Candidate {
-	names := make(map[string]struct{})
-	collectValueNames := func(ast *syntax.Document) {
-		for _, cst := range ast.Consts() {
-			names[cst.Name.Text] = struct{}{}
+// valueCandidates collects constants and enum values visible in the value
+// slot. A prefix beginning with a direct include name scopes candidates to
+// that file and keeps the qualifier in labels.
+func valueCandidates(ctx context.Context, view *store.View, file uri.URI, doc *syntax.Document, prefix string) []Candidate {
+	if include, ok := completionInclude(ctx, view, doc, file, prefix); ok {
+		pf, err := view.Parse(ctx, include.URI)
+		if err != nil || pf.AST() == nil {
+			return nil
 		}
 
-		for _, enum := range ast.Enums() {
-			names[enum.Name.Text] = struct{}{}
-			for _, value := range enum.Values {
-				names[value.Name.Text] = struct{}{}
-				names[enum.Name.Text+"."+value.Name.Text] = struct{}{}
+		names := valueNames(pf.AST())
+		res := make([]Candidate, 0, len(names))
+		for name := range names {
+			show := include.Name + "." + name
+			res = append(res, Candidate{showText: show, insertText: show, format: protocol.InsertTextFormatPlainText})
+		}
+
+		sortCandidates(res)
+
+		return res
+	}
+
+	names := valueNames(doc)
+	for _, inc := range includedFiles(view, file) {
+		if pf, err := view.Parse(ctx, inc); err == nil && pf.AST() != nil {
+			for name := range valueNames(pf.AST()) {
+				names[name] = struct{}{}
 			}
 		}
 	}
 
-	collectValueNames(doc)
+	return setCandidates(names)
+}
 
-	for _, inc := range includedFiles(view, file) {
-		if pf, err := view.Parse(ctx, inc); err == nil && pf.AST() != nil {
-			collectValueNames(pf.AST())
+func valueNames(ast *syntax.Document) map[string]struct{} {
+	names := make(map[string]struct{})
+	for _, cst := range ast.Consts() {
+		names[cst.Name.Text] = struct{}{}
+	}
+
+	for _, enum := range ast.Enums() {
+		names[enum.Name.Text] = struct{}{}
+		for _, value := range enum.Values {
+			names[value.Name.Text] = struct{}{}
+			names[enum.Name.Text+"."+value.Name.Text] = struct{}{}
 		}
 	}
 
-	return setCandidates(names)
+	return names
 }
 
 // includedFiles returns the files transitively included by file, per the

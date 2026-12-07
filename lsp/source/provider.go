@@ -8,6 +8,7 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
+	"github.com/karitham/thrift-ls/sema"
 	"github.com/karitham/thrift-ls/store"
 	"github.com/karitham/thrift-ls/syntax"
 )
@@ -42,6 +43,10 @@ func providersFor(kind ContextKind) []Provider {
 		return []Provider{valueProvider{}}
 	case CtxAnnotationKey:
 		return []Provider{annotationKeyProvider{}}
+	case CtxStructuredAnnotationType:
+		return []Provider{structuredAnnotationTypeProvider{}}
+	case CtxStructuredAnnotationField:
+		return []Provider{structuredAnnotationFieldProvider{}}
 	case CtxServiceExtends:
 		return []Provider{serviceExtendsProvider{}}
 	case CtxKeyword:
@@ -66,7 +71,7 @@ func (typeProvider) Candidates(ctx context.Context, view *store.View, file uri.U
 type valueProvider struct{}
 
 func (valueProvider) Candidates(ctx context.Context, view *store.View, file uri.URI, c Context) []Candidate {
-	return valueCandidates(ctx, view, file, c.Doc)
+	return valueCandidates(ctx, view, file, c.Doc, c.Prefix)
 }
 
 type keywordProvider struct{}
@@ -112,37 +117,71 @@ type annotationKeyProvider struct{}
 func (annotationKeyProvider) Candidates(ctx context.Context, view *store.View, file uri.URI, c Context) []Candidate {
 	keys := make(map[string]struct{})
 
-	collect := func(doc *syntax.Document) {
-		for key := range annotationKeys(doc) {
-			keys[key] = struct{}{}
-		}
+	collect := func(pf *store.ParsedFile) {
+		pf.EachAnnotationKey(func(key string) { keys[key] = struct{}{} })
 	}
 
-	collect(c.Doc)
+	if current, err := view.Parse(ctx, file); err == nil {
+		collect(current)
+	}
 
 	for _, inc := range includedFiles(view, file) {
 		if pf, err := view.Parse(ctx, inc); err == nil && pf.AST() != nil {
-			collect(pf.AST())
+			collect(pf)
 		}
 	}
 
 	return setCandidates(keys)
 }
 
-// annotationKeys collects the name of every annotation in the document,
-// wherever it appears. Annotation groups decorate nodes rather than
-// forming tree children, so this goes through EachAnnotation instead of
-// Walk.
-func annotationKeys(doc *syntax.Document) map[string]struct{} {
-	keys := make(map[string]struct{})
+type structuredAnnotationTypeProvider struct{}
 
-	doc.EachAnnotation(func(ann *syntax.Annotations) {
-		for _, item := range ann.Items {
-			keys[item.Name.Text] = struct{}{}
+func (structuredAnnotationTypeProvider) Candidates(ctx context.Context, view *store.View, file uri.URI, c Context) []Candidate {
+	return typeDefinitionCandidates(ctx, view, file, c)
+}
+
+type structuredAnnotationFieldProvider struct{}
+
+func (structuredAnnotationFieldProvider) Candidates(ctx context.Context, view *store.View, file uri.URI, c Context) []Candidate {
+	name := structuredAnnotationNameAt(c.Doc, c.Path, c.Offset)
+	if name == "" {
+		return nil
+	}
+
+	pf, err := view.Parse(ctx, file)
+	if err != nil || pf.AST() == nil {
+		return nil
+	}
+
+	fields, _ := sema.NewIndex(view).StructFields(ctx, pf, name)
+	if len(fields) == 0 {
+		return nil
+	}
+
+	names := make(map[string]struct{}, len(fields))
+	for _, field := range fields {
+		if field.Name != nil {
+			names[field.Name.Text] = struct{}{}
 		}
-	})
+	}
 
-	return keys
+	return setCandidates(names)
+}
+
+// structuredAnnotationNameAt returns the name of the annotation carrying the
+// cursor, including while its value is incomplete and no AST node exists yet.
+func structuredAnnotationNameAt(doc *syntax.Document, path []syntax.Node, offset int) string {
+	if sa := structuredAnnotationInPath(path); sa != nil && sa.Name != nil {
+		return sa.Name.Text
+	}
+
+	idx, _ := tokenAt(doc, offset)
+	name, ok := activeStructuredAnnotationTokens(doc, syntax.PrevReal(doc.Tokens, idx))
+	if !ok || name >= len(doc.Tokens) || doc.Tokens[name].Kind != syntax.TokenIdentifier {
+		return ""
+	}
+
+	return doc.Tokens[name].Text
 }
 
 type serviceExtendsProvider struct{}

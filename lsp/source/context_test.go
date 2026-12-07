@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/karitham/thrift-ls/syntax"
 )
@@ -65,6 +66,33 @@ func TestResolveContext(t *testing.T) {
 		{"field annotation after comma", `struct Gundam { 1: string Name (color = "blue", |)`, CtxAnnotationKey},
 		{"field annotation value string", `struct Gundam { 1: string Name (color = "|")`, CtxAnnotationValue},
 		{"type annotation after base type", `struct Gundam { 1: string (|) Name`, CtxAnnotationKey},
+		{"structured annotation name", `@Na|`, CtxStructuredAnnotationType},
+		{"qualified structured annotation name", `@annotations.Na|`, CtxStructuredAnnotationType},
+		{"structured annotation object field", `@Naming{|`, CtxStructuredAnnotationField},
+		{"quoted structured annotation object field", `@Naming{'na|`, CtxStructuredAnnotationField},
+		{"structured annotation value string", `@Naming{'ns': '|`, CtxNone},
+		{"nested structured annotation value string", `@Naming{'a': {'b': '|`, CtxNone},
+		{"after closed structured annotation", "@A(1)\n\n|", CtxKeyword},
+		{"closed structured annotation key endpoint", "@Naming{'ns'|: MODE}\nstruct S {}", CtxStructuredAnnotationField},
+		{"structured annotation object value", `@Naming{'ns': |`, CtxFieldValue},
+		{"structured annotation object entry after comma", "@Naming{'a': 1, |}\nstruct S {}", CtxStructuredAnnotationField},
+		{"structured annotation scalar literal is not a slot", "@Naming{'ns': 1|}\nstruct S {}", CtxNone},
+		{"structured annotation name before its value", "@Naming |  {'a': 1}\nstruct S {}", CtxStructuredAnnotationType},
+		{"unparsed annotation key string after comma", `@Naming{'a': 'x', '|`, CtxStructuredAnnotationField},
+		{"unparsed annotation key string after a closed object", `@Naming{'a': {'b': 'x'}, '|'`, CtxStructuredAnnotationField},
+		{"unparsed annotation value string after a closed object", `@Naming{'a': {'b': 'x'}, 'c': '|`, CtxNone},
+		{"structured annotation list value", `@Naming[|`, CtxFieldValue},
+		{"ordinary map value is still a value slot", `const map<string, string> M = {'k': |`, CtxFieldValue},
+		{"ordinary map opener is a value slot", `const map<string, string> M = {|`, CtxFieldValue},
+		{"ordinary list value is a value slot", `const list<i32> L = [|`, CtxFieldValue},
+		{"ordinary list element after comma", `const list<i32> L = [1, |`, CtxFieldValue},
+		{"nested ordinary value bracket", `const map<string, list<i32>> M = {'k': [|`, CtxFieldValue},
+		{"field default map is a value slot", `struct S { 1: i32 x = {|`, CtxFieldValue},
+		{"struct body colon is not a value slot", "struct S {\n  1: i32 x\n  2: |", CtxType},
+		{"paren group after equal is an annotation key slot", `const i32 X = (|`, CtxAnnotationKey},
+		{"completed structured annotation name is a type slot", "@annotations.Naming| (1)\nstruct S {}", CtxStructuredAnnotationType},
+		{"completed structured annotation value is a value slot", "@Naming{'ns': MODE|}\nstruct S {}", CtxFieldValue},
+		{"qualified structured annotation value is a value slot", "@Naming{'ns': defaults.MODE|}\nstruct S {}", CtxFieldValue},
 
 		// Field structure.
 		{"field value after equal", `struct Gundam { 1: string Name = |}`, CtxFieldValue},
@@ -163,5 +191,37 @@ service Federation extends ZeonForces {
 		assert.NotPanics(t, func() {
 			_ = ResolveContext(doc, pos)
 		}, "offset %d", offset)
+	}
+}
+
+// TestUnmatchedValueOpener pins which unclosed bracket counts as a constant
+// value: one after '=', or one nested in a value bracket. ResolveContext
+// reaches this only for literals the parser has no node for.
+func TestUnmatchedValueOpener(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want string // text of the opener, "" for none
+	}{
+		{name: "list after equal", src: "const list<i32> L = [", want: "["},
+		{name: "list nested in a map value", src: "const map<string, list<i32>> M = {'k': [", want: "["},
+		{name: "struct body", src: "struct S { 1: i32 x", want: ""},
+		{name: "closed value", src: "const list<i32> L = [1]", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, _ := syntax.Parse([]byte(tt.src))
+
+			open, ok := unmatchedValueOpener(doc, len(doc.Tokens)-1)
+			if tt.want == "" {
+				assert.False(t, ok)
+
+				return
+			}
+
+			require.True(t, ok)
+			assert.Equal(t, tt.want, doc.Tokens[open].Text)
+		})
 	}
 }

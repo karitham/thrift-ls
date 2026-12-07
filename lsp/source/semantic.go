@@ -213,6 +213,10 @@ func tokenFacts(doc *syntax.Document) (names map[int]int, types map[int]bool) {
 			names[v.Name.TokStart()] = tokProperty
 		case *syntax.FieldType:
 			types[v.TokStart()] = true
+		case *syntax.StructuredAnnotation:
+			if v.Name != nil {
+				types[v.Name.TokStart()] = true
+			}
 		}
 
 		return true

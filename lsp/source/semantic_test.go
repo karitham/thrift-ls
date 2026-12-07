@@ -243,3 +243,17 @@ exception BayFull {
 	assert.Equal(t, "MobileArmor", lines[union.line][union.char:union.char+union.length])
 	assert.Equal(t, "BayFull", lines[exception.line][exception.char:exception.char+exception.length])
 }
+
+func TestSemanticTokensStructuredAnnotationName(t *testing.T) {
+	got := semanticTokens(t, "@annotations.Naming{'ns': 'x'}\nstruct S {}")
+
+	var names []decodedToken
+	for _, tok := range got {
+		if tok.typ == tokType {
+			names = append(names, tok)
+		}
+	}
+
+	require.NotEmpty(t, names)
+	assert.Equal(t, decodedToken{line: 0, char: 1, length: 18, typ: tokType}, names[0])
+}

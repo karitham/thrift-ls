@@ -100,6 +100,11 @@ func TestFoldingRanges(t *testing.T) {
 			want: []foldCase{},
 		},
 		{
+			name: "nested legacy annotations fold",
+			src:  "struct S {\n  1: map<string, i32> (\n    map_note = \"x\"\n  ) value (\n    field_note = \"x\"\n  )\n}\nservice Svc {\n  void f(1: i32 x (\n    arg_note = \"x\"\n  )) (\n    fn_note = \"x\"\n  )\n}",
+			want: []foldCase{{0, 6, ""}, {1, 3, ""}, {3, 5, ""}, {7, 13, ""}, {8, 10, ""}, {10, 12, ""}},
+		},
+		{
 			name: "multiline annotation value folds like a const value",
 			src:  "@naming.X{\n  'a': 'b',\n  'c': 'd'\n}\nstruct S {}",
 			want: []foldCase{{0, 3, ""}},

@@ -45,13 +45,11 @@ func Ranges(ctx context.Context, view *store.View, file uri.URI) []protocol.Fold
 		}
 	}
 
-	if ann := nodeAnnotations(doc.Nodes); len(ann) > 0 {
-		for _, a := range ann {
-			if r, ok := spanRange(pf, a.TokStart(), a.TokEnd()); ok {
-				ranges = append(ranges, r)
-			}
+	doc.EachAnnotation(func(a *syntax.Annotations) {
+		if r, ok := spanRange(pf, a.TokStart(), a.TokEnd()); ok {
+			ranges = append(ranges, r)
 		}
-	}
+	})
 
 	// Structured annotation values fold like const values when they span
 	// lines; single-line annotations yield no degenerate range.
@@ -141,39 +139,6 @@ func bracedRange(pf *store.ParsedFile, n syntax.Node, start int) (protocol.Foldi
 	}
 
 	return spanRange(pf, open, close)
-}
-
-// nodeAnnotations collects the annotations of every top-level node, in
-// source order.
-func nodeAnnotations(nodes []syntax.Node) []*syntax.Annotations {
-	var anns []*syntax.Annotations
-
-	for _, n := range nodes {
-		if ann := nodeAnnotation(n); ann != nil {
-			anns = append(anns, ann)
-		}
-	}
-
-	return anns
-}
-
-func nodeAnnotation(n syntax.Node) *syntax.Annotations {
-	switch v := n.(type) {
-	case *syntax.Struct:
-		return v.Annotations
-	case *syntax.Enum:
-		return v.Annotations
-	case *syntax.Service:
-		return v.Annotations
-	case *syntax.Const:
-		return nil
-	case *syntax.Typedef:
-		return v.Annotations
-	case *syntax.Namespace:
-		return v.Annotations
-	}
-
-	return nil
 }
 
 // spanRange converts the token span [start, end] into a folding range.

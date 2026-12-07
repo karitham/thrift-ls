@@ -12,26 +12,28 @@ import (
 type ContextKind uint8
 
 const (
-	CtxNone            ContextKind = iota
-	CtxIncludePath                 // inside an include/cpp_include string literal
-	CtxType                        // any type reference slot: field/return/arg/throws/typedef/const/map<k,v>
-	CtxFieldName                   // struct/union/exception field, argument, or throws member name
-	CtxFieldID                     // field id slot (before ':')
-	CtxFieldValue                  // after '=' in a field or const
-	CtxEnumValueName               // enum member name slot
-	CtxDefinitionName              // top-level definition name (struct/enum/service/typedef/const)
-	CtxFunctionName                // service function name slot
-	CtxServiceExtends              // after 'extends'
-	CtxAnnotationKey               // inside ( ... ) — annotation name position
-	CtxAnnotationValue             // inside an annotation value string literal
-	CtxKeyword                     // no structural slot: keywords + identifiers
+	CtxNone                      ContextKind = iota
+	CtxIncludePath                           // inside an include/cpp_include string literal
+	CtxType                                  // any type reference slot: field/return/arg/throws/typedef/const/map<k,v>
+	CtxFieldName                             // struct/union/exception field, argument, or throws member name
+	CtxFieldID                               // field id slot (before ':')
+	CtxFieldValue                            // after '=' in a field or const
+	CtxEnumValueName                         // enum member name slot
+	CtxDefinitionName                        // top-level definition name (struct/enum/service/typedef/const)
+	CtxFunctionName                          // service function name slot
+	CtxServiceExtends                        // after 'extends'
+	CtxAnnotationKey                         // inside ( ... ) — legacy annotation name position
+	CtxAnnotationValue                       // inside a legacy annotation value string literal
+	CtxStructuredAnnotationType              // after @ — a declared annotation type
+	CtxStructuredAnnotationField             // a field name inside an object-valued annotation
+	CtxKeyword                               // no structural slot: keywords + identifiers
 )
 
 // Context is the resolved grammar slot at the cursor.
 type Context struct {
 	Kind ContextKind
 
-	Path   []syntax.Node // SearchNodePathByPosition result; annotations stay opaque
+	Path   []syntax.Node // SearchNodePathByPosition result, including annotation values
 	Offset int           // byte offset of the cursor in the document
 
 	// Prefix is the text to filter candidates against (the typed path
@@ -78,6 +80,14 @@ func ResolveContext(doc *syntax.Document, pos syntax.Position) Context {
 	if at != nil && at.Kind == syntax.TokenStringLiteral && insideString(at, pos.Offset) {
 		text := strings.Trim(stringPrefix(at, pos.Offset), "'\"")
 
+		if kind, ok := structuredAnnotationSlot(doc, pos, c.Path, syntax.PrevReal(doc.Tokens, atIdx)); ok && kind == CtxStructuredAnnotationField {
+			c.Kind = CtxStructuredAnnotationField
+			c.Prefix = text
+			c.EditStart = at.Offset + 1
+
+			return c
+		}
+
 		switch {
 		case hasInclude(c.Path):
 			c.Kind = CtxIncludePath
@@ -108,6 +118,25 @@ func ResolveContext(doc *syntax.Document, pos syntax.Position) Context {
 
 			return c
 		}
+	}
+
+	// 2b. Structured annotation names and values carry grammar roles that
+	// token adjacency alone cannot distinguish from ordinary field syntax.
+	// Resolve them from the AST path before generic colon/comma rules run.
+	if kind, ok := structuredAnnotationSlot(doc, pos, c.Path, prevIdx); ok {
+		c.Kind = kind
+
+		return c
+	}
+
+	if kind, ok := ordinaryConstValueKind(c.Path, prevIdx, doc); ok {
+		if kind == CtxNone && prevIdx >= 0 && doc.Tokens[prevIdx].Kind == syntax.TokenEqual {
+			kind = CtxFieldValue
+		}
+
+		c.Kind = kind
+
+		return c
 	}
 
 	// 3. Token adjacency before the cursor.
@@ -165,21 +194,20 @@ func ResolveContext(doc *syntax.Document, pos syntax.Position) Context {
 			// byte before the cursor) and must keep the dotted prefix so
 			// the type provider scopes to the include.
 			if prev.Offset+len(prev.Text) == c.Offset && typeSlotAfterIdent(doc, prevIdx) {
-				c.Kind = CtxType
+				c.Kind = typeSlotKind(doc, prevIdx)
 
 				return c
 			}
 
 			if prev.Offset+len(prev.Text) == c.Offset-1 {
 				if typeSlotAfterIdent(doc, prevIdx) {
-					c.Kind = CtxType
-					c.Prefix = prev.Text
+					c.Kind = typeSlotKind(doc, prevIdx)
 				} else {
 					c.Kind = CtxFieldValue
-					c.Prefix = ""
 				}
 
-				c.EditStart = c.Offset
+				c.Prefix = prev.Text
+				c.EditStart = prev.Offset
 
 				return c
 			}
@@ -351,7 +379,7 @@ func typeSlotAfterIdent(doc *syntax.Document, idx int) bool {
 
 	switch doc.Tokens[prev].Kind {
 	case syntax.TokenRequired, syntax.TokenOptional, syntax.TokenColon,
-		syntax.TokenConst, syntax.TokenTypedef, syntax.TokenLt:
+		syntax.TokenConst, syntax.TokenTypedef, syntax.TokenLt, syntax.TokenAt:
 		return true
 	case syntax.TokenLBrace:
 		kw, ok := braceBodyKind(doc, prev)
@@ -360,6 +388,264 @@ func typeSlotAfterIdent(doc *syntax.Document, idx int) bool {
 	}
 
 	return false
+}
+
+// structuredAnnotationInPath returns the annotation owning the cursor, if any.
+func structuredAnnotationInPath(path []syntax.Node) *syntax.StructuredAnnotation {
+	for i := len(path) - 1; i >= 0; i-- {
+		if sa, ok := path[i].(*syntax.StructuredAnnotation); ok {
+			return sa
+		}
+	}
+
+	return nil
+}
+
+// structuredAnnotationSlot classifies a cursor inside a structured
+// annotation: its name is a declared type, its object keys are field names,
+// and its values are constant references. The AST answers once the parser
+// has attached the annotation; the token scan covers the window in which an
+// incomplete annotation has no node yet.
+func structuredAnnotationSlot(doc *syntax.Document, pos syntax.Position, path []syntax.Node, prevIdx int) (ContextKind, bool) {
+	if sa := structuredAnnotationInPath(path); sa != nil && sa.Name != nil {
+		return annotationSlotInNode(doc, pos, sa, prevIdx)
+	}
+
+	return annotationSlotByTokens(doc, pos, prevIdx)
+}
+
+// annotationSlotInNode classifies a position inside a parsed annotation: its
+// name, or a node inside its value. A position between the two belongs to
+// the token scan.
+func annotationSlotInNode(doc *syntax.Document, pos syntax.Position, sa *syntax.StructuredAnnotation, prevIdx int) (ContextKind, bool) {
+	if _, nameEnd := doc.Range(sa.Name); pos.Offset <= nameEnd.Offset {
+		return CtxStructuredAnnotationType, true
+	}
+
+	valuePath, isKey := doc.SearchAnnotationValuePath(sa, pos)
+	if len(valuePath) == 0 {
+		return CtxNone, false
+	}
+
+	deepest := valuePath[len(valuePath)-1].(*syntax.ConstValue)
+	_, valueEnd := doc.Range(deepest)
+	if isKey && pos.Offset <= valueEnd.Offset {
+		return CtxStructuredAnnotationField, true
+	}
+
+	// Between two entries of an object the next token is a field name.
+	if deepest.Kind == syntax.ValueMap && prevIdx >= 0 {
+		switch doc.Tokens[prevIdx].Kind {
+		case syntax.TokenLBrace, syntax.TokenComma:
+			return CtxStructuredAnnotationField, true
+		}
+	}
+
+	switch deepest.Kind {
+	case syntax.ValueMap, syntax.ValueList, syntax.ValueIdent:
+		return CtxFieldValue, true
+	}
+
+	return CtxNone, true
+}
+
+// annotationSlotByTokens classifies a position inside an annotation the
+// parser has not attached to a following definition yet.
+func annotationSlotByTokens(doc *syntax.Document, pos syntax.Position, prevIdx int) (ContextKind, bool) {
+	name, ok := activeStructuredAnnotationTokens(doc, prevIdx)
+	if !ok || name >= len(doc.Tokens) {
+		return CtxNone, false
+	}
+
+	// The name token, or a gap right after it while the name is still
+	// being typed.
+	nameTok := doc.Tokens[name]
+	if pos.Offset <= nameTok.Offset+len(nameTok.Text) || name == prevIdx {
+		return CtxStructuredAnnotationType, true
+	}
+
+	open, ok := unmatchedAnnotationOpener(doc, name+1, prevIdx)
+	if !ok {
+		return CtxNone, false
+	}
+
+	switch doc.Tokens[open].Kind {
+	case syntax.TokenLBracket, syntax.TokenLParen:
+		return CtxFieldValue, true
+	default: // TokenLBrace: an object literal, whose keys are field names.
+		switch prev := doc.Tokens[prevIdx].Kind; prev {
+		case syntax.TokenColon, syntax.TokenLBracket, syntax.TokenLParen:
+			return CtxFieldValue, true
+		case syntax.TokenStringLiteral:
+			// A string after a colon is a value; a string before one is a key.
+			if annotationValueColonBeforeCursor(doc, open, prevIdx) {
+				return CtxNone, false
+			}
+
+			return CtxStructuredAnnotationField, true
+		}
+
+		return CtxStructuredAnnotationField, true
+	}
+}
+
+func ordinaryConstValueKind(path []syntax.Node, prevIdx int, doc *syntax.Document) (ContextKind, bool) {
+	if structuredAnnotationInPath(path) != nil {
+		return CtxNone, false
+	}
+
+	for i := len(path) - 1; i >= 0; i-- {
+		v, ok := path[i].(*syntax.ConstValue)
+		if !ok {
+			continue
+		}
+
+		if v.Kind == syntax.ValueIdent {
+			return CtxFieldValue, true
+		}
+
+		if prevIdx >= 0 && (v.Kind == syntax.ValueMap || v.Kind == syntax.ValueList) {
+			switch doc.Tokens[prevIdx].Kind {
+			case syntax.TokenColon, syntax.TokenComma, syntax.TokenLBracket, syntax.TokenLBrace:
+				return CtxFieldValue, true
+			}
+		}
+
+		return CtxNone, true
+	}
+
+	if prevIdx < 0 {
+		return CtxNone, false
+	}
+
+	// Incomplete literal values have no ConstValue node. Find the nearest
+	// unmatched container and require that it follows an '=' so a struct-body
+	// colon is not mistaken for a map-value colon.
+	open, ok := unmatchedValueOpener(doc, prevIdx)
+	if !ok {
+		return CtxNone, false
+	}
+
+	switch doc.Tokens[open].Kind {
+	case syntax.TokenLBracket, syntax.TokenLBrace:
+		return CtxFieldValue, true
+	}
+
+	return CtxNone, false
+}
+
+func annotationValueColonBeforeCursor(doc *syntax.Document, opener, through int) bool {
+	for i := through - 1; i > opener; i-- {
+		switch doc.Tokens[i].Kind {
+		case syntax.TokenColon:
+			return true
+		case syntax.TokenComma, syntax.TokenLBrace:
+			return false
+		}
+	}
+
+	return false
+}
+
+// activeStructuredAnnotationTokens returns the index of the name token of
+// the annotation the cursor sits in: the nearest '@' at or before prevIdx,
+// with a definition keyword ending the search, since it starts a new
+// construct.
+func activeStructuredAnnotationTokens(doc *syntax.Document, prevIdx int) (name int, ok bool) {
+	for i := prevIdx; i >= 0; i-- {
+		if isDefinitionKeyword(doc.Tokens[i].Kind) {
+			return 0, false
+		}
+
+		if doc.Tokens[i].Kind == syntax.TokenAt {
+			return syntax.NextReal(doc.Tokens, i+1), true
+		}
+	}
+
+	return 0, false
+}
+
+// openFrames returns the indices of the bracket openers in
+// tokens[from..through] that are not closed within that range, outermost
+// first.
+func openFrames(tokens []syntax.Token, from, through int) []int {
+	stack := make([]int, 0, 4)
+
+	for i := from; i <= through && i < len(tokens); i++ {
+		switch tokens[i].Kind {
+		case syntax.TokenLBrace, syntax.TokenLBracket, syntax.TokenLParen:
+			stack = append(stack, i)
+		case syntax.TokenRBrace, syntax.TokenRBracket, syntax.TokenRParen:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+
+	return stack
+}
+
+// unmatchedAnnotationOpener returns the innermost opener left unclosed in
+// tokens[from..through].
+func unmatchedAnnotationOpener(doc *syntax.Document, from, through int) (int, bool) {
+	frames := openFrames(doc.Tokens, from, through)
+	if len(frames) == 0 {
+		return 0, false
+	}
+
+	return frames[len(frames)-1], true
+}
+
+// unmatchedValueOpener returns the innermost unclosed bracket that belongs to
+// a constant value: it follows '=', or it sits inside another value bracket
+// after a ':', ',' or '['. A struct body's braces are not value brackets.
+func unmatchedValueOpener(doc *syntax.Document, through int) (int, bool) {
+	frames := openFrames(doc.Tokens, 0, through)
+	inValue := make([]bool, len(frames))
+
+	for k, i := range frames {
+		value := false
+
+		if prev := syntax.PrevReal(doc.Tokens, i-1); prev >= 0 {
+			switch doc.Tokens[prev].Kind {
+			case syntax.TokenEqual:
+				value = true
+			case syntax.TokenColon, syntax.TokenComma, syntax.TokenLBracket:
+				value = k > 0 && inValue[k-1]
+			}
+		}
+
+		inValue[k] = value
+	}
+
+	for k := len(frames) - 1; k >= 0; k-- {
+		if inValue[k] {
+			return frames[k], true
+		}
+	}
+
+	return 0, false
+}
+
+func isDefinitionKeyword(k syntax.TokenKind) bool {
+	switch k {
+	case syntax.TokenInclude, syntax.TokenCPPInclude, syntax.TokenNamespace,
+		syntax.TokenConst, syntax.TokenTypedef, syntax.TokenEnum, syntax.TokenStruct,
+		syntax.TokenUnion, syntax.TokenException, syntax.TokenService:
+		return true
+	}
+
+	return false
+}
+
+// typeSlotKind returns the slot for an identifier in a type position: a
+// structured annotation's name directly after '@', any other type otherwise.
+func typeSlotKind(doc *syntax.Document, idx int) ContextKind {
+	if prev := syntax.PrevReal(doc.Tokens, idx-1); prev >= 0 && doc.Tokens[prev].Kind == syntax.TokenAt {
+		return CtxStructuredAnnotationType
+	}
+
+	return CtxType
 }
 
 // memberKind maps a container keyword to its member slot.

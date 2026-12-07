@@ -55,6 +55,25 @@ type Candidate struct {
 	format     protocol.InsertTextFormat
 }
 
+// completionPrefixMatches compares a fully qualified candidate against the
+// qualifier and member text the user typed. A partial include alias is allowed
+// ("ann.Na" -> "annotations.Naming"); exact aliases use the existing insert-
+// after-dot behavior.
+func completionPrefixMatches(candidate, prefix string, qualified bool) bool {
+	if !qualified {
+		return strings.HasPrefix(candidate, prefix)
+	}
+
+	pi := strings.LastIndexByte(prefix, '.')
+	ci := strings.LastIndexByte(candidate, '.')
+	if pi < 0 || ci < 0 {
+		return strings.HasPrefix(candidate, prefix)
+	}
+
+	return strings.HasPrefix(candidate[:ci], prefix[:pi]) &&
+		strings.HasPrefix(candidate[ci+1:], prefix[pi+1:])
+}
+
 // Completion resolves the grammar slot at the cursor and returns the
 // candidates for that slot, the edit range, and whether the list was
 // truncated by the cap.
@@ -89,23 +108,50 @@ func (c *TokenCompletion) Completion(ctx context.Context, view *store.View, cmp 
 		if content, err := cmp.Fh.Content(); err == nil && cc.Offset <= len(content) && content[cc.Offset-1] == '.' {
 			qualified = true
 
-			if cc.Kind == CtxType {
-				// Keep the dotted prefix so the type provider resolves
-				// the include name and suggests its types.
+			if cc.Kind == CtxType || cc.Kind == CtxStructuredAnnotationType {
 				cc.Prefix += "."
 			} else {
 				cc.Kind = CtxFieldValue
-				cc.Prefix = ""
+				// Reconstruct the qualifier from the token directly. ResolveContext
+				// intentionally omits a standalone trailing dot.
+				if content, err := cmp.Fh.Content(); err == nil {
+					start := cc.Offset - 1
+					for start > 0 && identish(string(content[start-1:start])) {
+						start--
+					}
+					cc.Prefix = string(content[start:cc.Offset])
+				}
 			}
 		}
 	}
 
 	filterPrefix := cc.Prefix
-
 	editStart := cc.EditStart
-	if qualified {
-		filterPrefix = strings.TrimRight(cc.Prefix, ".")
-		editStart = cc.Offset
+
+	qualifier := ""
+	exactQualifier := false
+	if qualified || strings.Contains(cc.Prefix, ".") {
+		qualified = true
+		if i := strings.LastIndexByte(cc.Prefix, '.'); i >= 0 {
+			qualifier = cc.Prefix[:i]
+		}
+
+		// A complete alias ("ann.") inserts the member after the dot; a
+		// partial one ("ann.Na") replaces the whole token with the full name.
+		if inc, rest := includeForPrefix(cc.Doc, cc.Prefix); inc != nil && rest == "" {
+			exactQualifier = true
+		}
+
+		filterPrefix = cc.Prefix
+		if qualifier == "" || (cc.Kind == CtxFieldValue && !exactQualifier && strings.HasSuffix(cc.Prefix, ".")) {
+			editStart = cc.Offset
+		} else if exactQualifier {
+			if strings.HasSuffix(cc.Prefix, ".") {
+				editStart = cc.Offset
+			} else {
+				editStart = cc.EditStart
+			}
+		}
 	}
 
 	var candidates []Candidate
@@ -124,7 +170,7 @@ func (c *TokenCompletion) Completion(ctx context.Context, view *store.View, cmp 
 			continue
 		}
 
-		if !strings.HasPrefix(cand.showText, filterPrefix) {
+		if !completionPrefixMatches(cand.showText, filterPrefix, qualified) {
 			continue
 		}
 
@@ -139,19 +185,19 @@ func (c *TokenCompletion) Completion(ctx context.Context, view *store.View, cmp 
 		filtered = append(filtered, cand)
 	}
 
-	if qualified {
+	if qualified && editStart == cc.Offset && qualifier != "" {
+		prefix := qualifier + "."
 		for i := range filtered {
-			if j := strings.LastIndex(filtered[i].showText, "."); j >= 0 {
-				filtered[i].insertText = filtered[i].showText[j+1:]
+			if strings.HasPrefix(filtered[i].showText, prefix) {
+				filtered[i].insertText = strings.TrimPrefix(filtered[i].showText, prefix)
 			}
 		}
 	}
 
 	sort.Slice(filtered, func(i, j int) bool {
 		a, b := filtered[i].showText, filtered[j].showText
-		aStarts := strings.HasPrefix(a, filterPrefix)
-
-		bStarts := strings.HasPrefix(b, filterPrefix)
+		aStarts := completionPrefixMatches(a, filterPrefix, qualified)
+		bStarts := completionPrefixMatches(b, filterPrefix, qualified)
 		if aStarts != bStarts {
 			return aStarts
 		}

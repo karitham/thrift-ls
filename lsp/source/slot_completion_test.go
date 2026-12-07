@@ -360,3 +360,92 @@ func TestCompletionNonASCIIPrefix(t *testing.T) {
 	_, rng, _ := completionLabels(t, view, "file:///tmp/emoji.thrift", pos)
 	assert.Equal(t, pos.Character, rng.Start.Character, "empty prefix: range starts at the cursor")
 }
+
+func TestCompletionStructuredAnnotationTypesAndFields(t *testing.T) {
+	dep := "struct Naming { 1: optional string namespace_ }\ntypedef Naming Alias\nstruct Role {}\nunion Choice { 1: i32 n }\nexception Failure { 1: string why }\nenum State { ACTIVE }\nconst string DEFAULT = \"x\"\n"
+
+	for _, tt := range []struct {
+		name, marked  string
+		want, notWant []string
+	}{
+		{name: "type after at", marked: "include \"annotations.thrift\"\n@|", want: []string{"annotations.Naming", "annotations.Role"}, notWant: []string{"i32", "State"}},
+		{name: "qualified partial type", marked: "include \"annotations.thrift\"\n@ann.Na|", want: []string{"annotations.Naming"}},
+		{name: "map field", marked: "include \"annotations.thrift\"\n@annotations.Naming{|", want: []string{"namespace_"}, notWant: []string{"Naming"}},
+		{name: "typedef map field", marked: "include \"annotations.thrift\"\n@annotations.Alias{|", want: []string{"namespace_"}, notWant: []string{"Alias"}},
+		{name: "union map field", marked: "include \"annotations.thrift\"\n@annotations.Choice{|", want: []string{"n"}, notWant: []string{"Choice"}},
+		{name: "exception map field", marked: "include \"annotations.thrift\"\n@annotations.Failure{|", want: []string{"why"}, notWant: []string{"Failure"}},
+		{name: "map value", marked: "include \"annotations.thrift\"\n@annotations.Naming{'namespace_': annotations.|", want: []string{"annotations.DEFAULT", "annotations.State.ACTIVE"}, notWant: []string{"Naming"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idx := strings.Index(tt.marked, "|")
+			content := tt.marked[:idx] + tt.marked[idx+1:]
+			view := buildSnapshot(t, nil,
+				&store.FileChange{URI: "file:///tmp/annotations.thrift", Version: 0, Content: []byte(dep), From: store.FileChangeTypeDidOpen},
+				&store.FileChange{URI: "file:///tmp/main.thrift", Version: 0, Content: []byte(content), From: store.FileChangeTypeDidOpen},
+			)
+
+			before := tt.marked[:idx]
+			line := strings.Count(before, "\n")
+			lineStart := strings.LastIndex(before, "\n") + 1
+			pos := protocol.Position{
+				Line:      uint32(line),
+				Character: uint32(utf16Len([]byte(before[lineStart:]))),
+			}
+
+			labels, _, _ := completionLabels(t, view, "file:///tmp/main.thrift", pos)
+			for _, want := range tt.want {
+				assert.Contains(t, labels, want)
+			}
+
+			for _, no := range tt.notWant {
+				assert.NotContains(t, labels, no)
+			}
+		})
+	}
+}
+
+func TestCompletionDottedIncludeQualifier(t *testing.T) {
+	for _, tt := range []struct {
+		marked string
+		want   string
+	}{
+		{marked: "include \"federation.gundam.thrift\"\nstruct S { 1: federation.gundam.| }", want: "federation.gundam.MobileSuit"},
+		{marked: "include \"federation.gundam.thrift\"\n@federation.gundam.|", want: "federation.gundam.MobileSuit"},
+		{marked: "include \"federation.gundam.thrift\"\nconst i32 X = federation.gundam.|", want: "federation.gundam.MAX"},
+	} {
+		idx := strings.Index(tt.marked, "|")
+		content := tt.marked[:idx] + tt.marked[idx+1:]
+		view := buildSnapshot(t, nil,
+			&store.FileChange{URI: "file:///tmp/federation.gundam.thrift", Version: 0, Content: []byte("struct MobileSuit {}\nconst i32 MAX = 1\n"), From: store.FileChangeTypeDidOpen},
+			&store.FileChange{URI: "file:///tmp/main.thrift", Version: 0, Content: []byte(content), From: store.FileChangeTypeDidOpen},
+		)
+
+		before := tt.marked[:idx]
+		line := strings.Count(before, "\n")
+		lineStart := strings.LastIndex(before, "\n") + 1
+		pos := protocol.Position{
+			Line:      uint32(line),
+			Character: uint32(utf16Len([]byte(before[lineStart:]))),
+		}
+		labels, _, _ := completionLabels(t, view, "file:///tmp/main.thrift", pos)
+		assert.Contains(t, labels, tt.want)
+	}
+}
+
+// TestCompletionTransitiveIncludeTypes pins the policy for a type reachable
+// only through another include (main includes bridge, bridge includes leaf):
+// no spelling of it is known to resolve from main, so it is not suggested.
+func TestCompletionTransitiveIncludeTypes(t *testing.T) {
+	content := "include \"bridge.thrift\"\nstruct S {\n  1: required \n}"
+
+	view := buildSnapshot(t, nil,
+		&store.FileChange{URI: "file:///tmp/bridge.thrift", Version: 0, Content: []byte("include \"leaf.thrift\"\n"), From: store.FileChangeTypeDidOpen},
+		&store.FileChange{URI: "file:///tmp/leaf.thrift", Version: 0, Content: []byte("struct Leaf {}\n"), From: store.FileChangeTypeDidOpen},
+		&store.FileChange{URI: "file:///tmp/main.thrift", Version: 0, Content: []byte(content), From: store.FileChangeTypeDidOpen},
+	)
+
+	labels, _, _ := completionLabels(t, view, "file:///tmp/main.thrift", lspPosOf(t, content, "required "))
+	for _, spelling := range []string{"Leaf", "leaf.Leaf", "bridge.Leaf"} {
+		assert.NotContains(t, labels, spelling)
+	}
+}

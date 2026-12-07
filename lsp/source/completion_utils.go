@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"go.lsp.dev/protocol"
+
+	"github.com/karitham/thrift-ls/syntax"
 )
 
 // ListDirAndFiles lists the entries matching the typed include path prefix,
@@ -76,4 +78,25 @@ func ListDirAndFiles(dir string, includePaths []string, prefix string) []Candida
 	}
 
 	return res
+}
+
+// includeForPrefix returns the direct include whose alias is the longest
+// prefix of prefix followed by a dot, with the text typed after that alias.
+// "ann.Na" selects annotations and leaves "Na"; nil when the prefix names no
+// include. Callers that need the edit range use the remainder to tell a
+// complete alias ("ann.") from a partial one ("ann.Na").
+func includeForPrefix(doc *syntax.Document, prefix string) (*syntax.Include, string) {
+	var match *syntax.Include
+
+	for _, inc := range doc.Includes() {
+		if name := inc.Name(); strings.HasPrefix(prefix, name+".") && (match == nil || len(name) > len(match.Name())) {
+			match = inc
+		}
+	}
+
+	if match == nil {
+		return nil, ""
+	}
+
+	return match, strings.TrimPrefix(prefix, match.Name()+".")
 }
