@@ -235,9 +235,23 @@ func Test_SemanticAnalysis_StructuredAnnotations(t *testing.T) {
 			want:    []string{"annotation type doesn't exist"},
 		},
 		{
-			name:    "value identifiers are not global consts",
+			name:    "positional value identifiers are global consts",
 			content: "struct A { 1: i32 a }\n@A(DoesNotExist)\nstruct S {}\n",
-			want:    nil,
+			want:    []string{"default value doesn't exist"},
+		},
+		{
+			name:    "object value validates fields and kinds",
+			content: "struct Naming { 1: optional string ns }\n@Naming{'missing': 1}\nstruct S {}\n",
+			want:    []string{"no field named \"missing\" in Naming"},
+		},
+		{
+			name:    "nested object accepts bare field keys",
+			content: "struct Inner { 1: optional string value }\nstruct Outer { 1: optional Inner inner }\n@Outer{inner: {value: 'x'}}\nstruct S {}\n",
+		},
+		{
+			name:    "object value validates identifier references",
+			content: "struct Naming { 1: optional string ns }\n@Naming{'ns': Missing}\nstruct S {}\n",
+			want:    []string{"default value doesn't exist"},
 		},
 	}
 

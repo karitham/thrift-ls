@@ -65,19 +65,32 @@ func (s *SemanticAnalysis) checkAnnotationTypeExist(ctx context.Context, view se
 		return res
 	}
 
-	ft := &syntax.FieldType{Kind: syntax.TypeIdent, Ident: sa.Name}
-
-	def, err := ix.ResolveType(ctx, pf, ft)
-	if err == nil && def != nil {
-		return res
+	def, err := ix.ResolveTypeName(ctx, pf, sa.Name.Text)
+	if err != nil || def == nil {
+		return append(res, sema.Diagnostic{
+			Span:     sema.SpanOf(pf, sa.Name),
+			Severity: sema.SeverityError,
+			Code:     sema.CodeUnknownAnnotation,
+			Message:  "annotation type doesn't exist",
+		})
 	}
 
-	return append(res, sema.Diagnostic{
-		Span:     sema.SpanOf(pf, sa.Name),
-		Severity: sema.SeverityError,
-		Code:     sema.CodeUnknownAnnotation,
-		Message:  "annotation type doesn't exist",
+	// Map-valued annotations denote object/field-shaped data and can use the
+	// ordinary struct-literal checker. Positional scalar/list forms are part
+	// of the structured-annotation convention and are intentionally not type-
+	// checked as containers here.
+	if sa.Value != nil && sa.Value.Kind == syntax.ValueMap {
+		ft := &syntax.FieldType{Kind: syntax.TypeIdent, Ident: sa.Name}
+		res = append(res, s.checkValueTypeMode(ctx, ix, pf, pf, ft, sa.Value, true)...)
+	}
+
+	// Identifier values are global references, while every annotation map
+	// key is a field name, so the walk skips keys.
+	syntax.WalkConstValue(sa.Value, false, func(v *syntax.ConstValue) {
+		res = append(res, s.checkConstValueExist(ctx, view, ix, pf, v)...)
 	})
+
+	return res
 }
 
 func (s *SemanticAnalysis) checkConstValueExist(ctx context.Context, view sema.Graph, ix *sema.Index,
@@ -114,6 +127,10 @@ func (s *SemanticAnalysis) checkConstValueExist(ctx context.Context, view sema.G
 // into an include. Existence of identifier values is checkConstValueExist's
 // job; this only classifies kinds.
 func (s *SemanticAnalysis) checkValueType(ctx context.Context, ix *sema.Index, reportPf, scopePf *store.ParsedFile, expect *syntax.FieldType, value *syntax.ConstValue) []sema.Diagnostic {
+	return s.checkValueTypeMode(ctx, ix, reportPf, scopePf, expect, value, false)
+}
+
+func (s *SemanticAnalysis) checkValueTypeMode(ctx context.Context, ix *sema.Index, reportPf, scopePf *store.ParsedFile, expect *syntax.FieldType, value *syntax.ConstValue, annotationObject bool) []sema.Diagnostic {
 	if value == nil {
 		return nil
 	}
@@ -128,16 +145,16 @@ func (s *SemanticAnalysis) checkValueType(ctx context.Context, ix *sema.Index, r
 	switch value.Kind {
 	case syntax.ValueMap:
 		if ut.Kind == syntax.TypeMap {
-			return s.checkMapEntries(ctx, ix, reportPf, typePf, ut, value)
+			return s.checkMapEntriesMode(ctx, ix, reportPf, typePf, ut, value, annotationObject)
 		}
 
-		if fields, structPf := structFields(ctx, ix, ut, typePf); fields != nil {
-			return s.checkStructEntries(ctx, ix, reportPf, underlyingName(ut), fields, structPf, value)
+		if fields, structPf := ix.StructFields(ctx, typePf, sema.TypeReferenceName(ut)); fields != nil {
+			return s.checkStructEntriesMode(ctx, ix, reportPf, underlyingName(ut), fields, structPf, value, annotationObject)
 		}
 
 	case syntax.ValueList:
 		if isKind(ut, syntax.TypeList, syntax.TypeSet) {
-			return s.checkListEntries(ctx, ix, reportPf, typePf, ut, value)
+			return s.checkListEntriesMode(ctx, ix, reportPf, typePf, ut, value, annotationObject)
 		}
 
 	case syntax.ValueString:
@@ -167,12 +184,12 @@ func (s *SemanticAnalysis) checkValueType(ctx context.Context, ix *sema.Index, r
 
 // checkMapEntries validates each entry of a map literal against the map
 // type's resolved key and value types.
-func (s *SemanticAnalysis) checkMapEntries(ctx context.Context, ix *sema.Index, reportPf, scopePf *store.ParsedFile, ut *syntax.FieldType, value *syntax.ConstValue) []sema.Diagnostic {
+func (s *SemanticAnalysis) checkMapEntriesMode(ctx context.Context, ix *sema.Index, reportPf, scopePf *store.ParsedFile, ut *syntax.FieldType, value *syntax.ConstValue, annotationObject bool) []sema.Diagnostic {
 	var res []sema.Diagnostic
 
 	for _, entry := range value.Map {
 		res = append(res, s.checkValueType(ctx, ix, reportPf, scopePf, ut.KeyType, entry.Key)...)
-		res = append(res, s.checkValueType(ctx, ix, reportPf, scopePf, ut.ValueType, entry.Value)...)
+		res = append(res, s.checkValueTypeMode(ctx, ix, reportPf, scopePf, ut.ValueType, entry.Value, annotationObject)...)
 	}
 
 	return res
@@ -180,11 +197,11 @@ func (s *SemanticAnalysis) checkMapEntries(ctx context.Context, ix *sema.Index, 
 
 // checkListEntries validates each element of a list literal against the
 // container's resolved element type.
-func (s *SemanticAnalysis) checkListEntries(ctx context.Context, ix *sema.Index, reportPf, scopePf *store.ParsedFile, ut *syntax.FieldType, value *syntax.ConstValue) []sema.Diagnostic {
+func (s *SemanticAnalysis) checkListEntriesMode(ctx context.Context, ix *sema.Index, reportPf, scopePf *store.ParsedFile, ut *syntax.FieldType, value *syntax.ConstValue, annotationObject bool) []sema.Diagnostic {
 	var res []sema.Diagnostic
 
 	for _, elem := range value.List {
-		res = append(res, s.checkValueType(ctx, ix, reportPf, scopePf, ut.ValueType, elem)...)
+		res = append(res, s.checkValueTypeMode(ctx, ix, reportPf, scopePf, ut.ValueType, elem, annotationObject)...)
 	}
 
 	return res
@@ -193,7 +210,7 @@ func (s *SemanticAnalysis) checkListEntries(ctx context.Context, ix *sema.Index,
 // checkStructEntries validates a struct-valued map literal: keys must name
 // fields of the resolved definition, and each value is classified against
 // the field's own type.
-func (s *SemanticAnalysis) checkStructEntries(ctx context.Context, ix *sema.Index, reportPf *store.ParsedFile, typeName string, fields []*syntax.Field, structPf *store.ParsedFile, value *syntax.ConstValue) []sema.Diagnostic {
+func (s *SemanticAnalysis) checkStructEntriesMode(ctx context.Context, ix *sema.Index, reportPf *store.ParsedFile, typeName string, fields []*syntax.Field, structPf *store.ParsedFile, value *syntax.ConstValue, annotationObject bool) []sema.Diagnostic {
 	byName := make(map[string]*syntax.Field, len(fields))
 	for _, f := range fields {
 		if f.Name != nil {
@@ -204,12 +221,15 @@ func (s *SemanticAnalysis) checkStructEntries(ctx context.Context, ix *sema.Inde
 	var res []sema.Diagnostic
 
 	for _, entry := range value.Map {
-		if entry.Key.Kind != syntax.ValueString {
+		if entry.Key.Kind != syntax.ValueString && (!annotationObject || entry.Key.Kind != syntax.ValueIdent) {
 			res = append(res, *mismatchDiagnostic(reportPf, entry.Key, "field name", kindName(entry.Key.Kind)))
 			continue
 		}
 
-		name := strings.Trim(entry.Key.Text, "'\"")
+		name := entry.Key.Text
+		if entry.Key.Kind == syntax.ValueString {
+			name = strings.Trim(name, "'\"")
+		}
 
 		f, ok := byName[name]
 		if !ok {
@@ -217,7 +237,7 @@ func (s *SemanticAnalysis) checkStructEntries(ctx context.Context, ix *sema.Inde
 			continue
 		}
 
-		res = append(res, s.checkValueType(ctx, ix, reportPf, structPf, f.Type, entry.Value)...)
+		res = append(res, s.checkValueTypeMode(ctx, ix, reportPf, structPf, f.Type, entry.Value, annotationObject)...)
 	}
 
 	return res
@@ -262,29 +282,6 @@ func isKind(ft *syntax.FieldType, kinds ...syntax.FieldTypeKind) bool {
 // isBase reports whether the underlying type is the given base keyword.
 func isBase(ft *syntax.FieldType, base syntax.TokenKind) bool {
 	return ft != nil && ft.Kind == syntax.TypeBase && ft.Base == base
-}
-
-// structFields resolves the underlying type to a struct, union, or
-// exception and returns its fields with the file whose scope the fields'
-// types resolve in — the compiler accepts map literals, keyed by field
-// name, for struct-valued constants and field defaults. nil fields when
-// the type is not a struct-like definition.
-func structFields(ctx context.Context, ix *sema.Index, ut *syntax.FieldType, typePf *store.ParsedFile) ([]*syntax.Field, *store.ParsedFile) {
-	if ut == nil || ut.Kind != syntax.TypeIdent {
-		return nil, nil
-	}
-
-	def, err := ix.ResolveType(ctx, typePf, ut)
-	if err != nil || def == nil || def.Parsed == nil {
-		return nil, nil
-	}
-
-	s, ok := def.Node.(*syntax.Struct)
-	if !ok {
-		return nil, nil
-	}
-
-	return s.Fields, def.Parsed
 }
 
 // identValueMatches reports whether an identifier literal is acceptable in

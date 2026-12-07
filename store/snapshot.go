@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"strings"
 
 	"go.lsp.dev/uri"
 
@@ -98,7 +97,7 @@ func (r *Resolver) GetIncludePath(ast *syntax.Document, includeName string) stri
 
 		path := include.PathText()
 
-		name := getIncludeNameFromPath(path)
+		name := syntax.IncludeName(path)
 		if name == includeName {
 			return path
 		}
@@ -116,14 +115,6 @@ func (r *Resolver) GetIncludeURI(ctx context.Context, cur uri.URI, ast *syntax.D
 	}
 
 	return r.ResolveInclude(ctx, cur, path)
-}
-
-// getIncludeNameFromPath extracts the include name from a path like "base.thrift"
-func getIncludeNameFromPath(path string) string {
-	items := strings.Split(path, "/")
-	name := items[len(items)-1]
-
-	return strings.TrimSuffix(name, ".thrift")
 }
 
 func BuildViewForTest(files []*FileChange) *View {

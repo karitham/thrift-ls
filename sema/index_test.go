@@ -227,3 +227,58 @@ func cv(s string) *syntax.ConstValue {
 	}
 	return &syntax.ConstValue{Kind: syntax.ValueIdent, Text: s}
 }
+
+func TestIndexReferenceInclude(t *testing.T) {
+	view := store.BuildViewForTest([]*store.FileChange{
+		{URI: "file:///tmp/leaf.thrift", Content: []byte("struct User {}\n"), From: store.FileChangeTypeDidOpen},
+		{URI: "file:///tmp/bridge.thrift", Content: []byte("include \"leaf.thrift\"\n"), From: store.FileChangeTypeDidOpen},
+		{URI: "file:///tmp/main.thrift", Content: []byte("include \"bridge.thrift\"\nstruct S { 1: User user }\n"), From: store.FileChangeTypeDidOpen},
+	})
+	pf := parseOne(t, view, "file:///tmp/main.thrift")
+	refs := pf.Index().References()
+	require.Len(t, refs, 1)
+
+	inc, err := NewIndex(view).ReferenceInclude(t.Context(), pf, refs[0])
+	require.NoError(t, err)
+	require.NotNil(t, inc)
+	assert.Equal(t, "bridge.thrift", inc.PathText(), "the unqualified reference routes through the direct include")
+}
+
+func TestIndexResolveTypeName(t *testing.T) {
+	view := crossSnap(t, "/a.thrift", `include "b.thrift"`, "/b.thrift", "struct Bar {}")
+	a := parseOne(t, view, uri.File("/a.thrift"))
+
+	def, err := NewIndex(view).ResolveTypeName(t.Context(), a, "b.Bar")
+	require.NoError(t, err)
+	require.NotNil(t, def)
+	assert.Equal(t, uri.File("/b.thrift"), def.File)
+	assert.Equal(t, "Bar", def.Name.Text)
+
+	ghost, err := NewIndex(view).ResolveTypeName(t.Context(), a, "Ghost")
+	require.NoError(t, err)
+	assert.Nil(t, ghost)
+}
+
+func TestIndexStructFields(t *testing.T) {
+	view := crossSnap(t, "/a.thrift", `include "b.thrift"`, "/b.thrift",
+		"struct Inner { 1: string v }\ntypedef Inner Alias\nunion Choice { 1: i32 n }\nenum Color { RED }")
+	a := parseOne(t, view, uri.File("/a.thrift"))
+	ix := NewIndex(view)
+
+	fields, scope := ix.StructFields(t.Context(), a, "b.Inner")
+	require.Len(t, fields, 1)
+	assert.Equal(t, "v", fields[0].Name.Text)
+	assert.Equal(t, uri.File("/b.thrift"), scope.URI(), "field types resolve in the defining file")
+
+	alias, _ := ix.StructFields(t.Context(), a, "b.Alias")
+	assert.Equal(t, fields, alias, "a typedef resolves to the struct it names")
+
+	union, _ := ix.StructFields(t.Context(), a, "b.Choice")
+	require.Len(t, union, 1)
+	assert.Equal(t, "n", union[0].Name.Text)
+
+	for _, name := range []string{"b.Color", "Ghost", "i32", ""} {
+		got, _ := ix.StructFields(t.Context(), a, name)
+		assert.Nil(t, got, "StructFields(%q)", name)
+	}
+}

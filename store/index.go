@@ -80,7 +80,14 @@ func (x *FileIndex) References() []Reference {
 	return x.refs
 }
 
-// buildIndex extracts the FileIndex of ast in one walk.
+// EachAnnotationKey visits legacy annotation names used anywhere in the file.
+func (x *FileIndex) EachAnnotationKey(fn func(string)) {
+	for key := range x.annotations {
+		fn(key)
+	}
+}
+
+// buildIndex extracts the FileIndex of ast in document order.
 func buildIndex(ast *syntax.Document) *FileIndex {
 	x := &FileIndex{
 		defs:        make(map[string]syntax.Node),
@@ -92,7 +99,6 @@ func buildIndex(ast *syntax.Document) *FileIndex {
 	}
 
 	collect := &indexWalker{x: x}
-
 	for _, n := range ast.Nodes {
 		collect.visit(n)
 	}
@@ -100,36 +106,29 @@ func buildIndex(ast *syntax.Document) *FileIndex {
 	return x
 }
 
-// indexWalker accumulates the index of one document in a single walk.
+// indexWalker accumulates definitions and references in source order. Every
+// annotation-bearing node delegates shape discovery to syntax.AnnotationSiteOf.
 type indexWalker struct {
 	x *FileIndex
 }
 
-// visit walks one top-level node: definitions and enum values bind names,
-// references are recorded with the slot classification of their position.
 func (w *indexWalker) visit(n syntax.Node) {
+	w.site(n)
+
 	switch v := n.(type) {
 	case *syntax.Struct:
 		w.x.defs[v.Name.Text] = v
-		w.structured(v.Structured)
-		w.note(v.Annotations)
-
 		for _, f := range v.Fields {
 			w.field(f, RefFieldType)
 		}
 	case *syntax.Enum:
 		w.x.defs[v.Name.Text] = v
-		w.structured(v.Structured)
-		w.note(v.Annotations)
-
 		for _, ev := range v.Values {
+			w.site(ev)
 			w.x.enumValues[ev.Name.Text] = ev.Name
-			w.note(ev.Annotations)
 		}
 	case *syntax.Service:
 		w.x.defs[v.Name.Text] = v
-		w.structured(v.Structured)
-		w.note(v.Annotations)
 
 		if v.Extends != nil {
 			w.x.refs = append(w.x.refs, Reference{
@@ -140,8 +139,7 @@ func (w *indexWalker) visit(n syntax.Node) {
 		}
 
 		for _, fn := range v.Functions {
-			w.structured(fn.Structured)
-			w.note(fn.Annotations)
+			w.site(fn)
 			w.typ(fn.Type, RefSignatureType)
 
 			for _, a := range fn.Args {
@@ -156,47 +154,54 @@ func (w *indexWalker) visit(n syntax.Node) {
 		}
 	case *syntax.Const:
 		w.x.defs[v.Name.Text] = v
-		w.structured(v.Structured)
 		w.typ(v.Type, RefFieldType)
-		w.value(v.Value)
+		syntax.WalkConstValue(v.Value, true, w.valueLeaf)
 	case *syntax.Typedef:
 		w.x.defs[v.Name.Text] = v
-		w.structured(v.Structured)
-		w.note(v.Annotations)
 		w.typ(v.Type, RefFieldType)
-	case *syntax.Namespace:
-		w.structured(v.Structured)
-		w.note(v.Annotations)
-	case *syntax.Include, *syntax.CPPInclude:
-		// Headers bind no names and hold no references.
+	case *syntax.Namespace, *syntax.Include, *syntax.CPPInclude:
+		// Headers bind no ordinary names.
 	default:
 		panic(fmt.Sprintf("store: indexWalker missing case for %T", n))
 	}
 }
 
-// structured records a structured annotation's type reference. The name
-// resolves like any other type reference: it is a declared type.
-func (w *indexWalker) structured(annos []*syntax.StructuredAnnotation) {
-	for _, sa := range annos {
-		if sa.Name == nil {
-			continue
-		}
+func (w *indexWalker) site(n syntax.Node) {
+	site, ok := syntax.AnnotationSiteOf(n)
+	if !ok {
+		return
+	}
 
+	w.note(site.Legacy)
+	for _, sa := range site.Structured {
+		w.structured(sa)
+	}
+}
+
+// structured records a structured annotation's type and value references.
+func (w *indexWalker) structured(sa *syntax.StructuredAnnotation) {
+	if sa == nil {
+		return
+	}
+
+	if sa.Name != nil {
 		w.x.refs = append(w.x.refs, Reference{
 			Kind: RefAnnotationType,
 			Name: sa.Name.Text,
 			Node: sa.Name,
 		})
 	}
+
+	// Annotation maps use identifier keys as field names. The values obey
+	// ordinary constant-reference rules, so index only those leaves.
+	syntax.WalkConstValue(sa.Value, false, w.valueLeaf)
 }
 
-// field records a field's structured annotations, type and default value
-// references, plus its legacy annotations.
+// field records a field's annotations, type and default-value references.
 func (w *indexWalker) field(f *syntax.Field, kind RefKind) {
-	w.structured(f.Structured)
-	w.note(f.Annotations)
+	w.site(f)
 	w.typ(f.Type, kind)
-	w.value(f.Value)
+	syntax.WalkConstValue(f.Value, true, w.valueLeaf)
 }
 
 // typ records a type reference: the type name itself and any container
@@ -207,8 +212,7 @@ func (w *indexWalker) typ(ft *syntax.FieldType, kind RefKind) {
 		return
 	}
 
-	w.note(ft.Annotations)
-
+	w.site(ft)
 	if ft.Kind == syntax.TypeIdent && ft.Ident != nil {
 		w.x.refs = append(w.x.refs, Reference{Kind: kind, Name: ft.Ident.Text, Node: ft.Ident})
 	}
@@ -217,27 +221,13 @@ func (w *indexWalker) typ(ft *syntax.FieldType, kind RefKind) {
 	w.typ(ft.ValueType, kind)
 }
 
-// value records an identifier in a value position: a field default, a
-// const value, or a nested list/map element, recursively. The boolean
-// literals true/false are value identifiers syntactically but not
-// references; every other identifier (including qualified forms like
-// "Color.RED" or "shared.Color.RED") is.
-func (w *indexWalker) value(v *syntax.ConstValue) {
-	if v == nil {
-		return
-	}
-
-	if v.Kind == syntax.ValueIdent && v.Text != "true" && v.Text != "false" {
+// valueLeaf records v itself when it is a constant reference: an identifier
+// in a value position other than true/false, including qualified forms like
+// "Color.RED". Const walks pass it with keys; annotation walks pass it
+// without, since annotation map keys are field names.
+func (w *indexWalker) valueLeaf(v *syntax.ConstValue) {
+	if v != nil && v.Kind == syntax.ValueIdent && v.Text != "true" && v.Text != "false" {
 		w.x.refs = append(w.x.refs, Reference{Kind: RefConstValue, Name: v.Text, Node: v})
-	}
-
-	for _, item := range v.List {
-		w.value(item)
-	}
-
-	for _, entry := range v.Map {
-		w.value(entry.Key)
-		w.value(entry.Value)
 	}
 }
 

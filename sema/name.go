@@ -14,15 +14,8 @@ import (
 // without extension. file:///base.thrift -> "base".
 func IncludeNameOf(file uri.URI) string {
 	// URI paths are always slash-separated, even for Windows drive
-	// letters, so path (not filepath) is the matching stdlib.
-	fileName := path.Base(file.Path())
-
-	index := strings.LastIndexByte(fileName, '.')
-	if index == -1 {
-		return fileName
-	}
-
-	return string(fileName[0:index])
+	// letters, so IncludeName's path.Base is the matching stdlib.
+	return syntax.IncludeName(file.Path())
 }
 
 // ParseIdent parses an identifier. identifier format:
@@ -64,7 +57,7 @@ func includeNames(cur uri.URI, includes []*syntax.Include) (includeNames []strin
 	for _, inc := range includes {
 		if p := inc.PathText(); p != "" {
 			u := uri.File(path.Join(path.Dir(cur.Path()), p))
-			includeNames = append(includeNames, IncludeNameOf(u))
+			includeNames = append(includeNames, syntax.IncludeName(u.Path()))
 		}
 	}
 

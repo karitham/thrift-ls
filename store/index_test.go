@@ -118,6 +118,28 @@ func TestFileIndex_StructuredAnnotationReferences(t *testing.T) {
 	require.Equal(t, 1, count("Tags", RefAnnotationType), "list-valued annotation")
 }
 
+func TestFileIndex_StructuredAnnotationValueReferences(t *testing.T) {
+	idx := buildIndex(parse(t, `
+		@Naming{'namespace': defaults.NAME, 'colors': [colors.Color.RED], 'nested': {'key': LIMIT}}
+		@Positional(DEFAULT_NS)
+		struct Foo {}
+	`))
+
+	values := make(map[string]bool)
+	for _, ref := range idx.References() {
+		if ref.Kind == RefConstValue {
+			values[ref.Name] = true
+		}
+	}
+
+	assert.True(t, values["defaults.NAME"])
+	assert.True(t, values["colors.Color.RED"])
+	assert.True(t, values["LIMIT"])
+	assert.True(t, values["DEFAULT_NS"], "a positional scalar root is a value reference")
+	assert.False(t, values["namespace"], "annotation map keys are fields, not values")
+	assert.False(t, values["colors"], "annotation map keys are fields, not values")
+	assert.False(t, values["key"], "nested annotation map keys are fields, not values")
+}
 func TestFileIndex_ServiceExtends(t *testing.T) {
 	idx := buildIndex(parse(t, `
 		service Base {}

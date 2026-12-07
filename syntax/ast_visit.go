@@ -21,6 +21,90 @@ func (d *Document) searchNodePath(root Node, pos Position, path *[]Node) {
 	for _, child := range nodeChildren(root) {
 		d.searchNodePath(child, pos, path)
 	}
+
+	// A structured annotation value is semantically opaque to the general
+	// AST walk: its map keys name annotation fields rather than global
+	// values. Position search still needs the value side of the tree for
+	// completion and navigation, so append only that path here.
+	if sa, ok := root.(*StructuredAnnotation); ok {
+		valuePath, isKey := d.SearchAnnotationValuePath(sa, pos)
+		if len(valuePath) > 0 && !isKey {
+			*path = append(*path, valuePath...)
+		}
+	}
+}
+
+// constChild is one child of a constant value: a list element, or a map key
+// or value. key reports a map key.
+type constChild struct {
+	value *ConstValue
+	key   bool
+}
+
+// constValueChildren returns v's children in source order. keys reports
+// whether map keys are included: in a const map a key is a constant value,
+// in an annotation object it is a field name.
+func constValueChildren(v *ConstValue, keys bool) []constChild {
+	out := make([]constChild, 0, len(v.List)+2*len(v.Map))
+
+	for _, item := range v.List {
+		out = append(out, constChild{value: item})
+	}
+
+	for _, entry := range v.Map {
+		if keys {
+			out = append(out, constChild{value: entry.Key, key: true})
+		}
+
+		out = append(out, constChild{value: entry.Value})
+	}
+
+	return out
+}
+
+// WalkConstValue visits v and its descendants in source order, preorder.
+// Pass keys=false for annotation values, whose map keys name fields rather
+// than constants.
+func WalkConstValue(v *ConstValue, keys bool, visit func(*ConstValue)) {
+	if v == nil {
+		return
+	}
+
+	visit(v)
+
+	for _, child := range constValueChildren(v, keys) {
+		WalkConstValue(child.value, keys, visit)
+	}
+}
+
+// SearchAnnotationValuePath returns the value nodes containing pos inside sa.
+// isKey reports a position in a map-key subtree; callers must not classify
+// those keys as global constants.
+func (d *Document) SearchAnnotationValuePath(sa *StructuredAnnotation, pos Position) (path []Node, isKey bool) {
+	if sa == nil || sa.Value == nil || !d.Contains(sa.Value, pos) {
+		return nil, false
+	}
+
+	return d.searchAnnotationValuePath(sa.Value, pos, nil)
+}
+
+// searchAnnotationValuePath returns the path from v down to the deepest node
+// containing pos, and whether that node sits in a map-key subtree. A node
+// that does not contain pos yields a nil path.
+func (d *Document) searchAnnotationValuePath(v *ConstValue, pos Position, path []Node) ([]Node, bool) {
+	if v == nil || !d.Contains(v, pos) {
+		return nil, false
+	}
+
+	path = append(path, v)
+
+	for _, child := range constValueChildren(v, true) {
+		if deeper, _ := d.searchAnnotationValuePath(child.value, pos, path); len(deeper) > 0 {
+			return deeper, child.key
+		}
+	}
+
+	return path, false
 }
 
 // nodeChildren enumerates the child nodes of n. Identifiers appear as leaf
@@ -123,13 +207,9 @@ func nodeChildren(n Node) []Node {
 
 		return out
 	case *ConstValue:
-		var out []Node
-		for _, item := range v.List {
-			out = append(out, item)
-		}
-
-		for _, entry := range v.Map {
-			out = append(out, entry.Key, entry.Value)
+		out := make([]Node, 0, len(v.List)+2*len(v.Map))
+		for _, child := range constValueChildren(v, true) {
+			out = append(out, child.value)
 		}
 
 		return out
@@ -147,8 +227,8 @@ func nodeChildren(n Node) []Node {
 	case *StructuredAnnotation:
 		// The name is a type reference, so it joins the path (the LSP
 		// resolves it and can navigate to the annotation's definition).
-		// The value stays opaque: its identifiers resolve against the
-		// annotation type's fields, not the global scope.
+		// The value is not a general Walk child. Position search appends its
+		// value path separately, while map keys stay opaque.
 		return []Node{v.Name}
 	default:
 		panic(fmt.Sprintf("syntax: nodeChildren missing case for %T", n))

@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"go.lsp.dev/uri"
-
 	"github.com/karitham/thrift-ls/sema"
 	"github.com/karitham/thrift-ls/store"
 	"github.com/karitham/thrift-ls/syntax"
@@ -53,12 +51,36 @@ func unusedIncludeDiagnostics(ctx context.Context, f sema.File, pf *store.Parsed
 			Message:  fmt.Sprintf("unused include %q", inc.PathText()),
 		}
 
-		// The include statement is a statement of its own: the fix
-		// deletes its whole line.
+		// Delete the statement and line ending. If the source has trailing
+		// comment trivia, leave the comment at its original column boundary.
 		if contentErr == nil {
+			span := sema.LineSpan(content, d.Span.Start)
+			commentIndex := inc.TokEnd() + 1
+			for commentIndex < len(pf.AST().Tokens) {
+				comment := pf.AST().Tokens[commentIndex]
+				if comment.Line != d.Span.Start.Line {
+					break
+				}
+
+				if syntax.IsComment(comment.Kind) {
+					span.End = sema.TokenSpan(&comment).Start
+					indent := leadingWhitespace(content, span.Start.Offset)
+					span.Start.Offset += indent
+					span.Start.Col += indent
+
+					break
+				}
+
+				if comment.Kind != syntax.TokenSemicolon {
+					break
+				}
+
+				commentIndex++
+			}
+
 			d.Fixes = append(d.Fixes, sema.Fix{
 				Title: fmt.Sprintf("Remove unused include %q", inc.PathText()),
-				Edits: []sema.Edit{{Span: sema.LineSpan(content, d.Span.Start)}},
+				Edits: []sema.Edit{{Span: span}},
 			})
 		}
 
@@ -68,68 +90,28 @@ func unusedIncludeDiagnostics(ctx context.Context, f sema.File, pf *store.Parsed
 	return ret
 }
 
-// usedIncludes marks every include that at least one reference resolves
-// into. The index memoizes each (name, kind) pair, so references resolve
-// individually, not deduped by name: one name can be both a value and a type.
+// usedIncludes marks every direct include whose graph receives at least one
+// resolved reference. The index owns both slot dispatch and transitive route
+// accounting, so this check cannot drift from navigation and diagnostics.
 func usedIncludes(ctx context.Context, f sema.File, pf *store.ParsedFile) map[*syntax.Include]bool {
-	resolver := f.View().Resolver()
-	includeByFile := make(map[uri.URI]*syntax.Include)
-
-	for _, inc := range pf.AST().Includes() {
-		if p := inc.PathText(); p != "" {
-			includeByFile[resolver.ResolveInclude(ctx, f.URI, p)] = inc
-		}
-	}
-
 	used := make(map[*syntax.Include]bool)
 	ix := f.Index()
 
 	for _, ref := range pf.Index().References() {
-		if dst, ok := resolveReferenceFile(ctx, ix, pf, ref); ok {
-			if inc, ok := includeByFile[dst]; ok {
-				used[inc] = true
-			}
+		inc, err := ix.ReferenceInclude(ctx, pf, ref)
+		if err == nil && inc != nil {
+			used[inc] = true
 		}
 	}
 
 	return used
 }
 
-// resolveReferenceFile returns the file the reference resolves to, or
-// false when it resolves nowhere or into the current file. Type, const
-// value, and service references resolve through their own finder.
-func resolveReferenceFile(ctx context.Context, ix *sema.Index, pf *store.ParsedFile, ref store.Reference) (uri.URI, bool) {
-	var def *sema.Resolved
-	var err error
-
-	switch ref.Kind {
-	case store.RefFieldType, store.RefSignatureType, store.RefAnnotationType:
-		id, ok := ref.Node.(*syntax.Identifier)
-		if !ok {
-			return "", false
-		}
-
-		ft := &syntax.FieldType{Kind: syntax.TypeIdent, Ident: id}
-		def, err = ix.ResolveType(ctx, pf, ft)
-	case store.RefConstValue:
-		cv, ok := ref.Node.(*syntax.ConstValue)
-		if !ok {
-			return "", false
-		}
-
-		def, err = ix.ResolveValue(ctx, pf, cv)
-	case store.RefServiceExtends:
-		id, ok := ref.Node.(*syntax.Identifier)
-		if !ok {
-			return "", false
-		}
-
-		def, err = ix.ResolveService(ctx, pf, id)
+func leadingWhitespace(content []byte, lineStart int) int {
+	i := lineStart
+	for i < len(content) && (content[i] == ' ' || content[i] == '\t') {
+		i++
 	}
 
-	if err != nil || def == nil || def.File == pf.URI() {
-		return "", false
-	}
-
-	return def.File, true
+	return i - lineStart
 }

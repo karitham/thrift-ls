@@ -24,11 +24,12 @@ type Index struct {
 	view Graph
 
 	resolved map[resolveKey]*Resolved
+	routes   map[routeKey]*syntax.Include
 }
 
 // NewIndex returns an Index over the view's store.
 func NewIndex(view Graph) *Index {
-	return &Index{view: view}
+	return &Index{view: view, routes: make(map[routeKey]*syntax.Include)}
 }
 
 // View returns the store view the index reads from.
@@ -42,6 +43,11 @@ type resolveKey struct {
 	file uri.URI
 	name string
 	kind resolveKind
+}
+
+type routeKey struct {
+	from   uri.URI
+	target uri.URI
 }
 
 type resolveKind uint8
@@ -128,6 +134,33 @@ func (x *Index) ResolveType(ctx context.Context, from *store.ParsedFile, ft *syn
 	x.memoize(from.URI(), name, resolveType, def)
 
 	return def, nil
+}
+
+// ResolveTypeName resolves one named type exactly like ResolveType, but
+// accepts the textual name used by references that are not FieldType AST
+// nodes, such as structured annotation names.
+func (x *Index) ResolveTypeName(ctx context.Context, from *store.ParsedFile, name string) (*Resolved, error) {
+	return x.ResolveType(ctx, from, typeReference(name))
+}
+
+// StructFields resolves name — following typedef chains across includes —
+// to a struct, union, or exception, and returns its fields with the file
+// whose scope the field types resolve in. nil fields when name resolves to
+// nothing or to a definition that is not struct-like.
+func (x *Index) StructFields(ctx context.Context, from *store.ParsedFile, name string) ([]*syntax.Field, *store.ParsedFile) {
+	ut, scope := x.UnderlyingType(ctx, from, typeReference(name))
+
+	def, err := x.ResolveType(ctx, scope, ut)
+	if err != nil || def == nil || def.Parsed == nil {
+		return nil, nil
+	}
+
+	s, ok := def.Node.(*syntax.Struct)
+	if !ok {
+		return nil, nil
+	}
+
+	return s.Fields, def.Parsed
 }
 
 // UnderlyingType follows typedef chains — across includes — until it
@@ -556,6 +589,65 @@ func enumSegmentHit(pf *store.ParsedFile, node syntax.Node, off int, seg string)
 		Text: seg,
 		Kind: store.RefConstValue,
 	}
+}
+
+// directIncludeTo returns the direct include in from whose resolution graph
+// contains target. Qualified resolution always targets one direct include;
+// unqualified resolution may continue through a chain, in which case the
+// first direct include whose closure contains target is the route used.
+func (x *Index) directIncludeTo(ctx context.Context, from *store.ParsedFile, target uri.URI) *syntax.Include {
+	if from == nil || from.AST() == nil || target == "" || target == from.URI() {
+		return nil
+	}
+
+	key := routeKey{from: from.URI(), target: target}
+	if inc, ok := x.routes[key]; ok {
+		return inc
+	}
+
+	dependents := x.view.Dependents(target)
+	resolver := x.view.Resolver()
+
+	for _, inc := range from.AST().Includes() {
+		path := inc.PathText()
+		if path == "" {
+			continue
+		}
+
+		direct := resolver.ResolveInclude(ctx, from.URI(), path)
+		if direct == target || slices.Contains(dependents, direct) {
+			x.routes[key] = inc
+
+			return inc
+		}
+	}
+
+	x.routes[key] = nil
+
+	return nil
+}
+
+// ReferenceInclude returns the direct include of pf whose graph carries the
+// definition ref resolves to: a qualified reference binds to the include
+// named by its qualifier, an unqualified one to the first include whose
+// closure contains the definition. nil when ref resolves nowhere or into pf
+// itself.
+func (x *Index) ReferenceInclude(ctx context.Context, pf *store.ParsedFile, ref store.Reference) (*syntax.Include, error) {
+	def, err := x.resolveReference(ctx, pf, ref)
+	if err != nil || def == nil || def.File == pf.URI() {
+		return nil, err
+	}
+
+	include, _ := ParseIdent(pf.URI(), pf.AST().Includes(), ref.Name)
+	if include != "" {
+		for _, inc := range pf.AST().Includes() {
+			if inc.Name() == include {
+				return inc, nil
+			}
+		}
+	}
+
+	return x.directIncludeTo(ctx, pf, def.File), nil
 }
 
 // searchFiles returns the file itself followed by its transitive

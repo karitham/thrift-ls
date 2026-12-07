@@ -1,6 +1,9 @@
 package syntax
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // This file defines the abstract syntax tree produced by the parser.
 //
@@ -103,6 +106,19 @@ func (i *Include) PathText() string {
 
 	return strings.Trim(i.Path.Text, "\"'")
 }
+
+// IncludeName returns the qualifier Thrift exposes for an include path: the
+// base name without its final extension, whatever that extension is. Earlier
+// dotted components are kept, so "federation.gundam.thrift" qualifies as
+// "federation.gundam" and "base.idl" as "base".
+func IncludeName(includePath string) string {
+	base := path.Base(includePath)
+
+	return strings.TrimSuffix(base, path.Ext(base))
+}
+
+// Name returns this include's qualifier.
+func (i *Include) Name() string { return IncludeName(i.PathText()) }
 
 // CPPInclude is a C++ include: cpp_include "path".
 type CPPInclude struct {

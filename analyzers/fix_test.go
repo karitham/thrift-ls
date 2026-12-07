@@ -120,3 +120,63 @@ func TestFixAllEnumValues(t *testing.T) {
 	// The fixed file passes the check on the next pass.
 	require.Empty(t, res.Remaining[analyzertest.URI("user.thrift")])
 }
+
+func Test_UnusedIncludeCheck_InlineFixPreservesTrailingComment(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "plain comment",
+			content: "include \"shared.thrift\" // keep this explanation\nstruct S { 1: i32 a }\n",
+			want:    "// keep this explanation\nstruct S { 1: i32 a }\n",
+		},
+		{
+			name:    "semicolon and indented comment",
+			content: "  include \"shared.thrift\"; // keep this explanation\nstruct S {}\n",
+			want:    "  // keep this explanation\nstruct S {}\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			report := analyzertest.Run(t, sema.EachFile(&UnusedIncludeCheck{}), map[string]string{
+				"user.thrift": tt.content,
+			}, "user.thrift")
+			diags := report[analyzertest.URI("user.thrift")]
+			require.Len(t, diags, 1)
+			require.Len(t, diags[0].Fixes, 1)
+
+			out, applied, _, err := sema.Apply([]byte(tt.content), diags[0].Fixes)
+			require.NoError(t, err)
+			require.Len(t, applied, 1)
+			assert.Equal(t, tt.want, string(out))
+		})
+	}
+}
+
+func TestFixAllKeepsAnnotationValueInclude(t *testing.T) {
+	files := map[string]string{
+		"annotations.thrift": "struct Naming { 1: optional string ns }\n",
+		"defaults.thrift":    "const string DEFAULT_NS = \"x\"\n",
+		"user.thrift":        "include \"annotations.thrift\"\ninclude \"defaults.thrift\"\n@annotations.Naming{'ns': DEFAULT_NS}\nstruct S {}\n",
+	}
+
+	res := analyzertest.RunFixAll(t, DefaultPipeline(sema.Config{}), files, "user.thrift")
+	assert.Equal(t, 0, res.Applied)
+	assert.Contains(t, files["user.thrift"], `include "defaults.thrift"`)
+}
+
+func Test_UnusedIncludeCheck_InlineFixPreservesSemicolonComment(t *testing.T) {
+	content := "  include \"shared.thrift\"; // keep this explanation\nstruct S {}\n"
+	report := analyzertest.Run(t, sema.EachFile(&UnusedIncludeCheck{}), map[string]string{
+		"user.thrift": content,
+	}, "user.thrift")
+	diags := report[analyzertest.URI("user.thrift")]
+	require.Len(t, diags, 1)
+	require.Len(t, diags[0].Fixes, 1)
+
+	out, applied, _, err := sema.Apply([]byte(content), diags[0].Fixes)
+	require.NoError(t, err)
+	require.Len(t, applied, 1)
+	assert.Equal(t, "  // keep this explanation\nstruct S {}\n", string(out))
+}

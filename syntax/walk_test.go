@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -231,5 +232,151 @@ service Svc {
 
 	if !slices.Equal(got, want) {
 		t.Errorf("annotations = %v, want %v", got, want)
+	}
+}
+
+// TestAnnotationSites pins which node kinds carry annotations and what the
+// shared accessors expose, against literal expectations: indexing, folding,
+// and semantic tokens all inherit this coverage from AnnotationSiteOf.
+func TestAnnotationSites(t *testing.T) {
+	doc, errs := Parse([]byte(`@top.Flag(1)
+namespace go demo (ns = "x")
+
+@const.Flag(2)
+const list<i32> C = [1]
+
+@td.Flag(3)
+typedef map<string, i32> (type_note = "x") T (td_note = "x")
+
+@enum.Flag(4)
+enum E { A (member_note = "x") } (enum_note = "x")
+
+@struct.Flag(5)
+struct S {
+  @field.Flag(6) 1: list<string> (list_note = "x") x (field_note = "x")
+} (struct_note = "x")
+
+@service.Flag(7)
+service Svc {
+  @fn.Flag(8) i32 f(@arg.Flag(9) 1: string (arg_type_note = "x") x (arg_note = "x")) throws (@throws.Flag(10) 1: string e (throws_note = "x")) (fn_note = "x")
+} (svc_note = "x")
+`))
+	for _, err := range errs {
+		if err.Severity == SeverityError {
+			t.Fatalf("unexpected parse errors: %v", errs)
+		}
+	}
+
+	var legacy, structured []string
+
+	doc.EachAnnotation(func(a *Annotations) {
+		for _, item := range a.Items {
+			legacy = append(legacy, item.Name.Text)
+		}
+	})
+	doc.EachStructuredAnnotation(func(a *StructuredAnnotation) {
+		structured = append(structured, a.Name.Text)
+	})
+
+	wantLegacy := []string{"arg_note", "arg_type_note", "enum_note", "field_note", "fn_note",
+		"list_note", "member_note", "ns", "struct_note", "svc_note", "td_note", "throws_note", "type_note"}
+	wantStructured := []string{"arg.Flag", "const.Flag", "enum.Flag", "field.Flag", "fn.Flag",
+		"service.Flag", "struct.Flag", "td.Flag", "throws.Flag", "top.Flag"}
+
+	slices.Sort(legacy)
+	slices.Sort(structured)
+
+	if !slices.Equal(legacy, wantLegacy) {
+		t.Errorf("legacy annotations = %v, want %v", legacy, wantLegacy)
+	}
+
+	if !slices.Equal(structured, wantStructured) {
+		t.Errorf("structured annotations = %v, want %v", structured, wantStructured)
+	}
+
+	// AnnotationSiteOf answers for every annotation-carrying kind the walk
+	// reaches, and for nothing else.
+	carrying := make(map[string]bool)
+
+	Walk(doc, func(n Node) bool {
+		if _, ok := AnnotationSiteOf(n); ok {
+			carrying[fmt.Sprintf("%T", n)] = true
+		}
+
+		return true
+	})
+
+	got := make([]string, 0, len(carrying))
+	for kind := range carrying {
+		got = append(got, kind)
+	}
+
+	slices.Sort(got)
+
+	want := []string{"*syntax.Const", "*syntax.Enum", "*syntax.EnumValue", "*syntax.Field",
+		"*syntax.FieldType", "*syntax.Function", "*syntax.Namespace", "*syntax.Service",
+		"*syntax.Struct", "*syntax.Typedef"}
+	if !slices.Equal(got, want) {
+		t.Errorf("annotation-carrying kinds = %v, want %v", got, want)
+	}
+
+	if _, ok := AnnotationSiteOf(doc); ok {
+		t.Error("a document carries no annotations of its own")
+	}
+}
+
+func TestWalkConstValueKeys(t *testing.T) {
+	doc, errs := Parse([]byte(`@Meta{field: MODE, nested: {inner: Color.RED}, items: [LIMIT]}
+struct S {}`))
+	if len(errs) != 0 {
+		t.Fatalf("parse errors: %v", errs)
+	}
+
+	idents := func(keys bool) []string {
+		var got []string
+
+		WalkConstValue(doc.Structs()[0].Structured[0].Value, keys, func(v *ConstValue) {
+			if v.Kind == ValueIdent {
+				got = append(got, v.Text)
+			}
+		})
+
+		slices.Sort(got)
+
+		return got
+	}
+
+	if got, want := idents(false), []string{"Color.RED", "LIMIT", "MODE"}; !slices.Equal(got, want) {
+		t.Errorf("values without keys = %v, want %v", got, want)
+	}
+
+	if got, want := idents(true), []string{"Color.RED", "LIMIT", "MODE", "field", "inner", "items", "nested"}; !slices.Equal(got, want) {
+		t.Errorf("values with keys = %v, want %v", got, want)
+	}
+}
+
+func TestWalkConstValueScalarRoot(t *testing.T) {
+	var got []string
+
+	WalkConstValue(&ConstValue{Kind: ValueIdent, Text: "MODE"}, false, func(v *ConstValue) {
+		got = append(got, v.Text)
+	})
+
+	if !slices.Equal(got, []string{"MODE"}) {
+		t.Errorf("scalar root = %v, want [MODE]", got)
+	}
+}
+
+func TestIncludeName(t *testing.T) {
+	for path, want := range map[string]string{
+		"base.thrift":              "base",
+		"dir/base.thrift":          "base",
+		"federation.gundam.thrift": "federation.gundam",
+		"base.idl":                 "base",
+		"base":                     "base",
+	} {
+		if got := IncludeName(path); got != want {
+			t.Errorf("IncludeName(%q) = %q, want %q", path, got, want)
+		}
 	}
 }

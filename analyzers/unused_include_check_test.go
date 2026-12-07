@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/karitham/thrift-ls/analyzertest"
 	"github.com/karitham/thrift-ls/sema"
@@ -66,6 +67,26 @@ func Test_UnusedIncludeCheck(t *testing.T) {
 			want:    nil,
 		},
 		{
+			name:    "used by identifier in structured annotation value",
+			content: "include \"shared.thrift\"\nstruct Meta {}\n@Meta{'user': shared.MARKER}\nstruct S {}\n",
+			want:    nil,
+		},
+		{
+			name:    "used by positional structured annotation value",
+			content: "include \"shared.thrift\"\nstruct Meta {}\n@Meta(shared.MARKER)\nstruct S {}\n",
+			want:    nil,
+		},
+		{
+			name:    "used by enum identifier in structured annotation value",
+			content: "include \"shared.thrift\"\nstruct Meta {}\n@Meta{'color': shared.Color.RED}\nstruct S {}\n",
+			want:    nil,
+		},
+		{
+			name:    "annotation map key is not an include use",
+			content: "include \"shared.thrift\"\nstruct Meta {}\n@Meta{shared.MARKER: 1}\nstruct S {}\n",
+			want:    []string{`unused include "shared.thrift"`},
+		},
+		{
 			name:    "one used, one unused",
 			content: "include \"used.thrift\"\ninclude \"unused.thrift\"\nstruct S { 1: used.User u }\n",
 			want:    []string{`unused include "unused.thrift"`},
@@ -85,7 +106,7 @@ func Test_UnusedIncludeCheck(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := analyzertest.Run(t, sema.EachFile(&UnusedIncludeCheck{}), map[string]string{
-				"shared.thrift":    "struct User {\n  1: i32 id,\n}\nenum Color { RED = 1 }\nservice Base {}\n",
+				"shared.thrift":    "struct User {\n  1: i32 id,\n}\nenum Color { RED = 1 }\nconst i32 MARKER = 1\nservice Base {}\n",
 				"used.thrift":      "struct User {\n  1: i32 id,\n}\n",
 				"unused.thrift":    "struct Ghost {}\n",
 				"constish.thrift":  "const i32 Marker = 1\n",
@@ -102,4 +123,25 @@ func Test_UnusedIncludeCheck(t *testing.T) {
 			assert.Equal(t, tt.want, gotMsgs)
 		})
 	}
+}
+
+func Test_UnusedIncludeCheck_TransitiveRoute(t *testing.T) {
+	got := analyzertest.Run(t, sema.EachFile(&UnusedIncludeCheck{}), map[string]string{
+		"bridge.thrift": "include \"leaf.thrift\"\n",
+		"leaf.thrift":   "struct User {}\n",
+		"user.thrift":   "include \"bridge.thrift\"\nstruct S { 1: User user }\n",
+	}, "user.thrift")[analyzertest.URI("user.thrift")]
+
+	assert.Empty(t, got, "the direct bridge include carries the transitive reference")
+}
+
+func Test_UnusedIncludeCheck_SameBaseNameUsesFirst(t *testing.T) {
+	got := analyzertest.Run(t, sema.EachFile(&UnusedIncludeCheck{}), map[string]string{
+		"one/shared.thrift": "struct User {}\n",
+		"two/shared.thrift": "struct Other {}\n",
+		"user.thrift":       "include \"one/shared.thrift\"\ninclude \"two/shared.thrift\"\nstruct S { 1: shared.User user }\n",
+	}, "user.thrift")[analyzertest.URI("user.thrift")]
+
+	require.Len(t, got, 1)
+	assert.Equal(t, `unused include "two/shared.thrift"`, got[0].Message)
 }

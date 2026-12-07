@@ -172,131 +172,77 @@ func (d *Document) WalkFieldLists(fn func(fields []*Field, kind FieldListKind)) 
 	}
 }
 
-// EachStructuredAnnotation visits every structured annotation in the
-// document in source order: the ones leading definitions, functions and
-// their arguments and throws entries, and struct fields. Unlike legacy
-// annotation groups, structured annotations are tree nodes and are reached
-// by Walk; this accessor exists for consumers that want the flat list.
-func (d *Document) EachStructuredAnnotation(fn func(*StructuredAnnotation)) {
-	visitFields := func(fields []*Field) {
-		for _, f := range fields {
-			for _, sa := range f.Structured {
-				fn(sa)
-			}
-		}
-	}
-
-	for _, n := range d.Nodes {
-		switch v := n.(type) {
-		case *Namespace:
-			for _, sa := range v.Structured {
-				fn(sa)
-			}
-		case *Const:
-			for _, sa := range v.Structured {
-				fn(sa)
-			}
-		case *Typedef:
-			for _, sa := range v.Structured {
-				fn(sa)
-			}
-		case *Enum:
-			for _, sa := range v.Structured {
-				fn(sa)
-			}
-		case *Struct:
-			for _, sa := range v.Structured {
-				fn(sa)
-			}
-
-			visitFields(v.Fields)
-		case *Service:
-			for _, sa := range v.Structured {
-				fn(sa)
-			}
-
-			for _, fnx := range v.Functions {
-				for _, sa := range fnx.Structured {
-					fn(sa)
-				}
-
-				visitFields(fnx.Args)
-
-				if fnx.Throws != nil {
-					visitFields(fnx.Throws.Fields)
-				}
-			}
-		}
-	}
+// AnnotationSite is one AST node that can carry annotations. Legacy
+// annotations decorate the site after its primary syntax; structured
+// annotations lead it. A site groups both forms so consumers do not need to
+// repeat the set of AST nodes that can carry annotations.
+type AnnotationSite struct {
+	Legacy     *Annotations
+	Structured []*StructuredAnnotation
 }
 
-// EachAnnotation visits every annotation group attached to any node of
-// the document: namespaces, typedefs, structs, fields, enum values,
-// services, functions, arguments, throws members, and container types.
-//
-// Annotation groups are not tree children — they decorate nodes the way
-// trivia decorates tokens — so a plain tree walk does not reach them;
-// consumers must come here instead.
+// eachAnnotationSite visits every node that can carry annotations, in tree
+// preorder. New annotation-bearing node kinds belong in AnnotationSiteOf;
+// consumers then inherit the coverage automatically.
+func (d *Document) eachAnnotationSite(fn func(AnnotationSite)) {
+	Walk(d, func(n Node) bool {
+		if site, ok := AnnotationSiteOf(n); ok {
+			fn(site)
+		}
+
+		return true
+	})
+}
+
+// AnnotationSiteOf returns the annotations carried by n, if any node kind can
+// carry them.
+func AnnotationSiteOf(n Node) (AnnotationSite, bool) {
+	var site AnnotationSite
+
+	switch v := n.(type) {
+	case *Namespace:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *Const:
+		site.Structured = v.Structured
+	case *Typedef:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *Enum:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *EnumValue:
+		site.Legacy = v.Annotations
+	case *Struct:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *Service:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *Function:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *Field:
+		site.Legacy, site.Structured = v.Annotations, v.Structured
+	case *FieldType:
+		site.Legacy = v.Annotations
+	default:
+		return AnnotationSite{}, false
+	}
+
+	return site, true
+}
+
+// EachStructuredAnnotation visits every structured annotation in the
+// document. Ordering follows the carrying nodes' tree preorder.
+func (d *Document) EachStructuredAnnotation(fn func(*StructuredAnnotation)) {
+	d.eachAnnotationSite(func(site AnnotationSite) {
+		for _, sa := range site.Structured {
+			fn(sa)
+		}
+	})
+}
+
+// EachAnnotation visits every legacy annotation group attached anywhere in
+// the document.
 func (d *Document) EachAnnotation(fn func(*Annotations)) {
-	visit := func(a *Annotations) {
-		if a != nil {
-			fn(a)
+	d.eachAnnotationSite(func(site AnnotationSite) {
+		if site.Legacy != nil {
+			fn(site.Legacy)
 		}
-	}
-
-	var visitType func(t *FieldType)
-
-	visitType = func(t *FieldType) {
-		if t == nil {
-			return
-		}
-
-		visit(t.Annotations)
-		visitType(t.KeyType)
-		visitType(t.ValueType)
-	}
-
-	for _, n := range d.Nodes {
-		switch v := n.(type) {
-		case *Namespace:
-			visit(v.Annotations)
-		case *Typedef:
-			visit(v.Annotations)
-			visitType(v.Type)
-		case *Const:
-			visitType(v.Type)
-		case *Enum:
-			visit(v.Annotations)
-
-			for _, ev := range v.Values {
-				visit(ev.Annotations)
-			}
-		case *Struct:
-			visit(v.Annotations)
-
-			for _, f := range v.Fields {
-				visit(f.Annotations)
-				visitType(f.Type)
-			}
-		case *Service:
-			visit(v.Annotations)
-
-			for _, fnx := range v.Functions {
-				visit(fnx.Annotations)
-				visitType(fnx.Type)
-
-				for _, a := range fnx.Args {
-					visit(a.Annotations)
-					visitType(a.Type)
-				}
-
-				if fnx.Throws != nil {
-					for _, f := range fnx.Throws.Fields {
-						visit(f.Annotations)
-						visitType(f.Type)
-					}
-				}
-			}
-		}
-	}
+	})
 }

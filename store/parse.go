@@ -111,6 +111,11 @@ func (p *ParsedFile) EnumValues() map[string]*syntax.Identifier {
 	return p.Index().EnumValues()
 }
 
+// EachAnnotationKey visits cached legacy annotation names of the file.
+func (p *ParsedFile) EachAnnotationKey(fn func(string)) {
+	p.Index().EachAnnotationKey(fn)
+}
+
 func (p *ParsedFile) AggregatedError() error {
 	if len(p.errs) == 0 {
 		return nil
