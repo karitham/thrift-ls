@@ -127,6 +127,11 @@ func TestFormatAnnotations(t *testing.T) {
 			want: "@a.B {}\n@c.D {'k': 'v'}\nservice Foo {\n\n}\n",
 		},
 		{
+			name: "blank line between annotation and declaration is preserved",
+			src:  "@a.B(1)\n\nstruct S {}\n",
+			want: "@a.B(1)\n\nstruct S {}\n",
+		},
+		{
 			name: "comment and annotation before a declaration",
 			src:  "// keep me\n@naming.X{'a': 'b'}\nstruct S {}\n",
 			want: "// keep me\n@naming.X {'a': 'b'}\nstruct S {}\n",
@@ -162,9 +167,9 @@ func TestFormatAnnotations(t *testing.T) {
 			want: "@scope ['read', 'write']\nservice S {\n}\n",
 		},
 		{
-			name: "blank line between annotations is dropped",
+			name: "blank line between annotations is preserved",
 			src:  "@a.B(1)\n\n@c.D(2)\nstruct S {}\n",
-			want: "@a.B(1)\n@c.D(2)\nstruct S {}\n",
+			want: "@a.B(1)\n\n@c.D(2)\nstruct S {}\n",
 		},
 		{
 			name: "trailing line comment after an annotation does not double the break",

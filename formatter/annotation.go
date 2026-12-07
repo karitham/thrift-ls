@@ -22,10 +22,10 @@ func (f *formatter) structuredAnnos(annos []*syntax.StructuredAnnotation, start 
 		return f.Concat(), start
 	}
 
-	parts := f.Parts(len(annos) * 2)
+	parts := f.Parts(len(annos) * 3)
 	for i, sa := range annos {
 		if i > 0 {
-			parts = append(parts, f.ownLineComments(sa.TokStart())...)
+			parts = append(parts, f.commentsOrBlankLine(sa.TokStart())...)
 		}
 
 		parts = append(parts, f.structuredAnno(sa))
@@ -49,7 +49,22 @@ func (f *formatter) structuredAnnosLead(annos []*syntax.StructuredAnnotation, st
 		return pre, start
 	}
 
-	return f.Concat(pre, f.Concat(f.ownLineComments(start)...)), start
+	parts := f.Parts(3)
+	parts = append(parts, pre)
+	parts = append(parts, f.commentsOrBlankLine(start)...)
+
+	return f.Concat(parts...), start
+}
+
+// commentsOrBlankLine renders the own-line comments before start, or — when
+// there are none — the blank lines the source had there, so a gap the author
+// wrote between an annotation and its neighbour survives formatting.
+func (f *formatter) commentsOrBlankLine(start int) []doc.Doc {
+	if comments := f.ownLineComments(start); len(comments) > 0 {
+		return comments
+	}
+
+	return f.blankLineDocs(f.token(start).BlankLinesBefore, doc.HardLine)
 }
 
 // structuredAnno renders one structured annotation as a group: "@Name" and
