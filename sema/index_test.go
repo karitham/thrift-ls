@@ -261,7 +261,7 @@ func TestIndexResolveTypeName(t *testing.T) {
 
 func TestIndexStructFields(t *testing.T) {
 	view := crossSnap(t, "/a.thrift", `include "b.thrift"`, "/b.thrift",
-		"struct Inner { 1: string v }\ntypedef Inner Alias\nunion Choice { 1: i32 n }\nenum Color { RED }")
+		"struct Inner { 1: string v }\nstruct Empty {}\ntypedef Inner Alias\nunion Choice { 1: i32 n }\nenum Color { RED }")
 	a := parseOne(t, view, uri.File("/a.thrift"))
 	ix := NewIndex(view)
 
@@ -277,8 +277,15 @@ func TestIndexStructFields(t *testing.T) {
 	require.Len(t, union, 1)
 	assert.Equal(t, "n", union[0].Name.Text)
 
+	empty, emptyScope := ix.StructFields(t.Context(), a, "b.Empty")
+	assert.NotNil(t, empty, "an empty struct still resolves as a struct")
+	assert.Empty(t, empty)
+	require.NotNil(t, emptyScope)
+	assert.Equal(t, uri.File("/b.thrift"), emptyScope.URI())
+
 	for _, name := range []string{"b.Color", "Ghost", "i32", ""} {
-		got, _ := ix.StructFields(t.Context(), a, name)
+		got, scope := ix.StructFields(t.Context(), a, name)
 		assert.Nil(t, got, "StructFields(%q)", name)
+		assert.Nil(t, scope, "StructFields(%q) scope", name)
 	}
 }

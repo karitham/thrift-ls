@@ -145,8 +145,9 @@ func (x *Index) ResolveTypeName(ctx context.Context, from *store.ParsedFile, nam
 
 // StructFields resolves name — following typedef chains across includes —
 // to a struct, union, or exception, and returns its fields with the file
-// whose scope the field types resolve in. nil fields when name resolves to
-// nothing or to a definition that is not struct-like.
+// whose scope the field types resolve in. Returns nil scope when name
+// resolves to nothing or to a definition that is not struct-like; an empty
+// struct returns a non-nil empty slice and its defining file.
 func (x *Index) StructFields(ctx context.Context, from *store.ParsedFile, name string) ([]*syntax.Field, *store.ParsedFile) {
 	ut, scope := x.UnderlyingType(ctx, from, typeReference(name))
 
@@ -158,6 +159,10 @@ func (x *Index) StructFields(ctx context.Context, from *store.ParsedFile, name s
 	s, ok := def.Node.(*syntax.Struct)
 	if !ok {
 		return nil, nil
+	}
+
+	if s.Fields == nil {
+		return []*syntax.Field{}, def.Parsed
 	}
 
 	return s.Fields, def.Parsed

@@ -249,6 +249,21 @@ func Test_SemanticAnalysis_StructuredAnnotations(t *testing.T) {
 			content: "struct Inner { 1: optional string value }\nstruct Outer { 1: optional Inner inner }\n@Outer{inner: {value: 'x'}}\nstruct S {}\n",
 		},
 		{
+			name:    "empty struct annotation with empty object",
+			content: "struct ReadOnly {}\n@ReadOnly{}\nstruct S {}\n",
+			want:    nil,
+		},
+		{
+			name:    "empty struct annotation rejects unknown field",
+			content: "struct ReadOnly {}\n@ReadOnly{flag: true}\nstruct S {}\n",
+			want:    []string{"no field named \"flag\" in ReadOnly"},
+		},
+		{
+			name:    "empty struct const literal",
+			content: "struct Empty {}\nconst Empty e = {}\n",
+			want:    nil,
+		},
+		{
 			name:    "object value validates identifier references",
 			content: "struct Naming { 1: optional string ns }\n@Naming{'ns': Missing}\nstruct S {}\n",
 			want:    []string{"default value doesn't exist"},

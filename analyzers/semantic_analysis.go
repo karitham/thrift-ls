@@ -148,7 +148,7 @@ func (s *SemanticAnalysis) checkValueTypeMode(ctx context.Context, ix *sema.Inde
 			return s.checkMapEntriesMode(ctx, ix, reportPf, typePf, ut, value, annotationObject)
 		}
 
-		if fields, structPf := ix.StructFields(ctx, typePf, sema.TypeReferenceName(ut)); fields != nil {
+		if fields, structPf := ix.StructFields(ctx, typePf, sema.TypeReferenceName(ut)); structPf != nil {
 			return s.checkStructEntriesMode(ctx, ix, reportPf, underlyingName(ut), fields, structPf, value, annotationObject)
 		}
 
